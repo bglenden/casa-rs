@@ -33,15 +33,55 @@ struct Key {
     interval: u64,
 }
 
-impl From<Integration> for Key {
-    fn from(value: Integration) -> Self {
-        Self {
-            session: ObservationId(value.observation as u32),
-            description: value.data_description as usize,
-            scan: ScanId((value.scan - 1) as u32),
+fn field_id(field: i32) -> Result<FieldId, VlaError> {
+    u32::try_from(field)
+        .map(FieldId)
+        .map_err(|_| VlaError::import(format!("invalid field id {field}")))
+}
+
+fn scan_id(scan: i32) -> Result<ScanId, VlaError> {
+    scan.checked_sub(1)
+        .and_then(|zero_based| u32::try_from(zero_based).ok())
+        .map(ScanId)
+        .ok_or_else(|| VlaError::import(format!("invalid scan number {scan}")))
+}
+
+fn baseline_antennas(antennas: &[i32], row: &NormalizedBaselineRow) -> Result<[i32; 2], VlaError> {
+    let first = *antennas.get(row.antenna1_archive).ok_or_else(|| {
+        VlaError::import(format!(
+            "antenna1 archive index {} out of range",
+            row.antenna1_archive
+        ))
+    })?;
+    let second = *antennas.get(row.antenna2_archive).ok_or_else(|| {
+        VlaError::import(format!(
+            "antenna2 archive index {} out of range",
+            row.antenna2_archive
+        ))
+    })?;
+    Ok([first, second])
+}
+
+impl TryFrom<Integration> for Key {
+    type Error = VlaError;
+
+    fn try_from(value: Integration) -> Result<Self, Self::Error> {
+        let session = u32::try_from(value.observation).map_err(|_| {
+            VlaError::import(format!("invalid observation id {}", value.observation))
+        })?;
+        let description = usize::try_from(value.data_description).map_err(|_| {
+            VlaError::import(format!(
+                "invalid data description id {}",
+                value.data_description
+            ))
+        })?;
+        Ok(Self {
+            session: ObservationId(session),
+            description,
+            scan: scan_id(value.scan)?,
             array: value.array,
-            interval: value.interval.to_bits(),
-        }
+            interval: canonical_f64_bits(value.interval),
+        })
     }
 }
 
@@ -91,7 +131,11 @@ impl Inventory {
         antennas: &[i32],
         baselines: &[NormalizedBaselineRow],
     ) -> Result<(), VlaError> {
-        let key = Key::from(integration);
+        if baselines.is_empty() {
+            return Ok(());
+        }
+        let key = Key::try_from(integration)?;
+        let field = field_id(integration.field)?;
         let utc = unix_utc(integration.time, &self.frame)?;
         // The retained time/field/scan indexes also feed the writer's
         // coordinate arrays. Baseline trees are replaced by typed grids.
@@ -101,7 +145,10 @@ impl Inventory {
                 self.charge(
                     size_of::<DatasetPlan>() + size_of::<Key>() + size_of::<TimeBaselineGrid>(),
                 )?;
-                let id = PartitionId(self.plans.len() as u32);
+                let id = PartitionId(
+                    u32::try_from(self.plans.len())
+                        .map_err(|_| refused("too many MSv4 partitions"))?,
+                );
                 self.ids.insert(key, id);
                 self.plans.push(DatasetPlan {
                     key,
@@ -124,10 +171,7 @@ impl Inventory {
         }
         self.charge(4 * (size_of::<f64>() + size_of::<FieldId>() + size_of::<ScanId>()))?;
         for baseline in baselines {
-            let key = ordered_baseline([
-                antennas[baseline.antenna1_archive],
-                antennas[baseline.antenna2_archive],
-            ]);
+            let key = ordered_baseline(baseline_antennas(antennas, baseline)?)?;
             if !self.plans[id].baselines.contains(&key) {
                 self.charge(4 * size_of::<OrderedBaseline>())?;
                 self.plans[id].baselines.insert(key);
@@ -135,7 +179,7 @@ impl Inventory {
         }
         let dataset = &mut self.plans[id];
         dataset.times_s.push(utc);
-        dataset.fields.push(FieldId(integration.field as u32));
+        dataset.fields.push(field);
         Ok(())
     }
 
@@ -152,23 +196,40 @@ impl Inventory {
     }
 }
 
+fn normalize_output_path(vis: &Path) -> Result<PathBuf, VlaError> {
+    let name = vis.file_name().ok_or_else(|| VlaError::InvalidArgument {
+        argument: "vis",
+        message: "output MeasurementSet needs a file name".into(),
+    })?;
+    Ok(
+        match vis.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+            Some(parent) => parent.join(name),
+            None => PathBuf::from(name),
+        },
+    )
+}
+
 pub(super) fn import(
     options: &ImportVlaOptions,
     selection: &ArchiveSelection,
     vis: PathBuf,
     record_history: bool,
 ) -> Result<ImportReport, VlaError> {
-    if vis.symlink_metadata().is_ok() {
+    let normalized_vis = normalize_output_path(&vis)?;
+    if normalized_vis.symlink_metadata().is_ok() {
         return Err(VlaError::InvalidArgument {
             argument: "vis",
-            message: format!("{} already exists", vis.display()),
+            message: format!("{} already exists", normalized_vis.display()),
         });
     }
-    let mut describe = metadata(options)?;
+    let measures = casa_measures::MeasuresRuntime::open_discovered(Default::default())
+        .map(Arc::new)
+        .map_err(|error| VlaError::import(error.to_string()))?;
+    let mut describe = metadata(options, measures.clone())?;
     let mut inventory = Inventory {
         ids: HashMap::new(),
         plans: Vec::new(),
-        frame: MeasFrame::new().with_measures(describe.measures.clone()),
+        frame: MeasFrame::new().with_measures(measures.clone()),
         budget: default_memory_bytes().map_err(provider_error)?,
         planned_bytes: 0,
     };
@@ -196,15 +257,16 @@ pub(super) fn import(
         .into_iter()
         .map(DatasetPlan::grid)
         .collect();
-    let catalogue = describe_catalogue(&describe, &grids, &described)?;
+    let (catalogue, dropped_release_date) =
+        describe_catalogue(&describe, &grids, &described, &inventory.frame)?;
     drop(describe);
-    let set = Msv4ProcessingSetWriter::create(&vis).map_err(provider_error)?;
-    let mut datasets = start_datasets(&set, &catalogue, &grids, &vis)?;
+    let set = Msv4ProcessingSetWriter::create(&normalized_vis).map_err(provider_error)?;
+    let mut datasets = start_datasets(&set, &catalogue, &grids, &normalized_vis)?;
     let mut buffers =
         std::array::from_fn(|_| BatchBuffers::with_envelope(inventory.budget / DATA_GROUPS.len()));
     let mut scratch = Msv4WriteScratch::default();
     let mut row_flags = false;
-    let mut replay = metadata(options)?;
+    let mut replay = metadata(options, measures)?;
     let mut filled = Vec::new();
     process_archive_records(
         &mut replay,
@@ -214,7 +276,11 @@ pub(super) fn import(
         |state, record| {
             require_frame(record.direction_epoch)?;
             state.visit_integrations(record, |writer, integration, antennas, baselines| {
-                let id = *inventory.ids.get(&integration.into()).ok_or_else(changed)?;
+                if baselines.is_empty() {
+                    return Ok(());
+                }
+                let key = Key::try_from(integration)?;
+                let id = *inventory.ids.get(&key).ok_or_else(changed)?;
                 let time = unix_utc(integration.time, &inventory.frame)?;
                 let rows = baselines.len();
                 row_flags |= write_integration(
@@ -242,26 +308,36 @@ pub(super) fn import(
     }
     set.finish().map_err(provider_error)?;
     let mut losses = loss_report;
+    if dropped_release_date {
+        losses.push(Loss::Column("OBSERVATION.RELEASE_DATE".into()));
+    }
     losses.extend(losses::unused_antennas(&catalogue));
     if row_flags {
         losses.push(Loss::RowFlags);
     }
     losses.sort();
     losses.dedup();
-    Ok(replay.report(vis, losses.iter().map(ToString::to_string).collect()))
+    Ok(replay.report(
+        normalized_vis,
+        losses.iter().map(ToString::to_string).collect(),
+    ))
 }
 
-fn metadata(options: &ImportVlaOptions) -> Result<VlaImportState, VlaError> {
+fn metadata(
+    options: &ImportVlaOptions,
+    measures: Arc<casa_measures::MeasuresRuntime>,
+) -> Result<VlaImportState, VlaError> {
     let ms = MeasurementSet::create_memory(import_builder())
         .map_err(|error| VlaError::import(error.to_string()))?;
-    VlaImportState::new_inner(options.clone(), ms, None)
+    VlaImportState::new_inner_with_measures(options.clone(), ms, None, measures)
 }
 
 fn describe_catalogue(
     state: &VlaImportState,
     grids: &[(Key, TimeBaselineGrid)],
     archives: &[ArchiveDigest],
-) -> Result<Arc<Catalogue>, VlaError> {
+    frame: &MeasFrame,
+) -> Result<(Arc<Catalogue>, bool), VlaError> {
     let scans = (1..state.next_scan_number)
         .map(|number| ScanEntry {
             name: number.to_string(),
@@ -285,6 +361,18 @@ fn describe_catalogue(
             antenna.name, antenna.station
         )));
     }
+    let mut dropped_release_date = false;
+    for observation in &mut catalogue.observations {
+        if let Some(release) = observation.release_date.as_ref() {
+            match normalize_release_date(release, frame) {
+                Some(utc) => observation.release_date = Some(utc),
+                None => {
+                    observation.release_date = None;
+                    dropped_release_date = true;
+                }
+            }
+        }
+    }
     for (ordinal, digest) in archives.iter().enumerate() {
         if let Some(observation) = digest.observation {
             catalogue.observations[observation].session_reference = Some(format!(
@@ -293,7 +381,15 @@ fn describe_catalogue(
             ));
         }
     }
-    Ok(Arc::new(catalogue))
+    Ok((Arc::new(catalogue), dropped_release_date))
+}
+
+fn normalize_release_date(release: &MEpoch, frame: &MeasFrame) -> Option<MEpoch> {
+    if release.refer() == EpochRef::UTC {
+        Some(release.clone())
+    } else {
+        release.convert_to(EpochRef::UTC, frame).ok()
+    }
 }
 
 fn conflicting_antenna(catalogue: &Catalogue) -> Option<&casa_observation::AntennaEntry> {
@@ -347,7 +443,6 @@ fn loss_metadata<'a>(
             "FIELD.CODE",
             "FIELD.TIME",
             "OBSERVATION.TIME_RANGE",
-            "OBSERVATION.RELEASE_DATE",
             "SPECTRAL_WINDOW.IF_CONV_CHAIN",
             "SPECTRAL_WINDOW.FREQ_GROUP",
             "SPECTRAL_WINDOW.FREQ_GROUP_NAME",
@@ -364,24 +459,29 @@ fn loss_metadata<'a>(
     Ok(found)
 }
 
+fn dataset_stem(vis: &Path) -> &str {
+    vis.file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| name.strip_suffix(".ps.zarr").unwrap_or(name))
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or("observation")
+}
+
 fn start_datasets(
     set: &Msv4ProcessingSetWriter,
     catalogue: &Catalogue,
     grids: &[(Key, TimeBaselineGrid)],
     vis: &Path,
 ) -> Result<Vec<Msv4Writer>, VlaError> {
-    let stem = vis
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("observation");
-    let stem = stem.strip_suffix(".ps.zarr").unwrap_or(stem);
+    let stem = dataset_stem(vis);
     let digits = (grids.len() - 1).to_string().len();
     let date = casa_core::quanta::time::utc_now_iso8601();
     grids
         .iter()
         .enumerate()
         .map(|(index, (_, grid))| {
-            let id = PartitionId(index as u32);
+            let id =
+                PartitionId(u32::try_from(index).map_err(|_| refused("too many MSv4 partitions"))?);
             let entry = catalogue.partition(id);
             let options = Msv4StorageOptions {
                 dataset_name: format!("{stem}_{index:0digits$}"),
@@ -403,11 +503,15 @@ fn start_datasets(
         .collect()
 }
 
-fn ordered_baseline([first, second]: [i32; 2]) -> OrderedBaseline {
-    OrderedBaseline {
-        antenna1: AntennaId(first.min(second) as u32),
-        antenna2: AntennaId(first.max(second) as u32),
-    }
+fn ordered_baseline([first, second]: [i32; 2]) -> Result<OrderedBaseline, VlaError> {
+    let antenna1 = u32::try_from(first.min(second))
+        .map_err(|_| VlaError::import(format!("invalid antenna id {}", first.min(second))))?;
+    let antenna2 = u32::try_from(first.max(second))
+        .map_err(|_| VlaError::import(format!("invalid antenna id {}", first.max(second))))?;
+    Ok(OrderedBaseline {
+        antenna1: AntennaId(antenna1),
+        antenna2: AntennaId(antenna2),
+    })
 }
 
 fn unix_utc(seconds_tai: f64, frame: &MeasFrame) -> Result<f64, VlaError> {
@@ -495,7 +599,20 @@ fn write_integration(
     let samples = entry.baselines.len();
     let correlations = entry.correlations.len();
     let channels = entry.frequencies_hz.len();
-    let cell = correlations * channels;
+    let cell = correlations
+        .checked_mul(channels)
+        .ok_or_else(|| VlaError::import("MSv4 visibility cell size overflow"))?;
+    let total_values = samples
+        .checked_mul(cell)
+        .ok_or_else(|| VlaError::import("MSv4 batch value count overflow"))?;
+    let total_weights = samples
+        .checked_mul(correlations)
+        .ok_or_else(|| VlaError::import("MSv4 batch weight count overflow"))?;
+    let total_uvw = samples
+        .checked_mul(3)
+        .ok_or_else(|| VlaError::import("MSv4 batch UVW count overflow"))?;
+    let field = field_id(integration.field)?;
+    let scan = scan_id(integration.scan)?;
     let mut flag_row = false;
     let mut fills = Vec::with_capacity(DATA_GROUPS.len());
     for (group, storage) in storage.iter_mut().enumerate() {
@@ -538,26 +655,23 @@ fn write_integration(
     };
     let [base, corrected, model] = [base.arrays(), corrected.arrays(), model.arrays()];
     for each in [&mut *base, &mut *corrected, &mut *model] {
-        each.field.push(FieldId(integration.field as u32));
-        each.scan.push(ScanId((integration.scan - 1) as u32));
+        each.field.push(field);
+        each.scan.push(scan);
         each.time_offsets_s.push(time);
         each.values
-            .resize(samples * cell, Complex32::new(f32::NAN, f32::NAN));
+            .resize(total_values, Complex32::new(f32::NAN, f32::NAN));
     }
-    base.flags.resize(samples * cell, true);
-    base.weights.resize(samples * correlations, f32::NAN);
-    base.uvw.resize(samples * 3, f64::NAN);
+    base.flags.resize(total_values, true);
+    base.weights.resize(total_weights, f32::NAN);
+    base.uvw.resize(total_uvw, f64::NAN);
     base.centroid_offsets_s.resize(samples, time);
     base.exposure_s.resize(samples, 0.0);
     let mut seen = vec![false; samples];
     for row in baselines {
-        let [first, second] = [
-            antennas[row.antenna1_archive],
-            antennas[row.antenna2_archive],
-        ];
+        let [first, second] = baseline_antennas(antennas, &row)?;
         let index = entry
             .baselines
-            .binary_search(&ordered_baseline([first, second]))
+            .binary_search(&ordered_baseline([first, second])?)
             .map_err(|_| changed())?;
         if std::mem::replace(&mut seen[index], true) {
             return Err(refused(
@@ -674,5 +788,99 @@ mod tests {
                 .contains("cannot convert an archive timestamp"),
             "{missing}"
         );
+    }
+
+    #[test]
+    fn msv4_import_normalizes_trailing_slash_and_rejects_invalid_vis_up_front() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let existing_file = tempdir.path().join("occupied.ps.zarr");
+        std::fs::write(&existing_file, b"occupied").unwrap();
+        let with_slash = PathBuf::from(format!("{}/", existing_file.display()));
+
+        let options = ImportVlaOptions {
+            archivefiles: vec![tempdir.path().join("never-opened.exp")],
+            vis: Some(with_slash.clone()),
+            outformat: ImportVlaFormat::Msv4,
+            ..ImportVlaOptions::default()
+        };
+        let selection = ArchiveSelection::new(&options).unwrap();
+        let error = import(&options, &selection, with_slash, false).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                VlaError::InvalidArgument {
+                    argument: "vis",
+                    ..
+                }
+            ),
+            "{error}"
+        );
+        assert!(error.to_string().contains("already exists"), "{error}");
+
+        for invalid in ["", "/", ".."] {
+            let err = import(&options, &selection, PathBuf::from(invalid), false).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    VlaError::InvalidArgument {
+                        argument: "vis",
+                        ..
+                    }
+                ),
+                "{invalid}: {err}"
+            );
+        }
+        assert_eq!(dataset_stem(Path::new("/tmp/.ps.zarr")), "observation");
+        assert_eq!(dataset_stem(Path::new("/tmp/foo.ps.zarr")), "foo");
+    }
+
+    #[test]
+    fn key_canonicalizes_negative_zero_and_rejects_invalid_ids() {
+        let positive = Integration {
+            array: 0,
+            observation: 0,
+            data_description: 0,
+            field: 0,
+            scan: 1,
+            time: 0.0,
+            interval: 0.0,
+        };
+        let negative_zero = Integration {
+            interval: -0.0,
+            ..positive
+        };
+        assert_eq!(
+            Key::try_from(positive).unwrap(),
+            Key::try_from(negative_zero).unwrap()
+        );
+        assert!(
+            Key::try_from(Integration {
+                scan: 0,
+                ..positive
+            })
+            .is_err()
+        );
+        assert!(
+            Key::try_from(Integration {
+                observation: -1,
+                ..positive
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn normalize_release_date_converts_tai_to_utc_and_falls_back_on_leap_second() {
+        let runtime = casa_measures::MeasuresRuntime::open_discovered(Default::default()).unwrap();
+        let frame = MeasFrame::new().with_measures(Arc::new(runtime));
+
+        let normal_tai = MEpoch::from_mjd_seconds(53_000.0 * DAY_S + 32.0, EpochRef::TAI);
+        let utc = normalize_release_date(&normal_tai, &frame).expect("convert TAI to UTC");
+        assert_eq!(utc.refer(), EpochRef::UTC);
+        assert!((utc.value().as_mjd() - 53_000.0).abs() < 1e-9);
+
+        // Inside the inserted positive leap second on 2016-12-31T23:59:60.5 UTC.
+        let leap_tai = MEpoch::from_mjd_seconds(57_754.0 * DAY_S + 36.5, EpochRef::TAI);
+        assert!(normalize_release_date(&leap_tai, &frame).is_none());
     }
 }

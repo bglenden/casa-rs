@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) struct ArchiveObservation {
     pub(super) id: i32,
-    pub(super) projects: String,
+    pub(super) projects: Vec<String>,
     pub(super) start: f64,
     pub(super) end: f64,
 }
@@ -24,6 +24,7 @@ pub(super) struct VlaImportState {
     pub(super) options: ImportVlaOptions,
     pub(super) ms: MeasurementSet,
     pub(super) measures: Arc<casa_measures::MeasuresRuntime>,
+    pub(super) observatory: MPosition,
     pub(super) logical_records_seen: usize,
     pub(super) logical_records_imported: usize,
     pub(super) logical_records_skipped: usize,
@@ -84,10 +85,21 @@ impl VlaImportState {
         let measures = casa_measures::MeasuresRuntime::open_discovered(Default::default())
             .map(Arc::new)
             .map_err(|error| VlaError::import(error.to_string()))?;
+        Self::new_inner_with_measures(options, ms, main_write_session, measures)
+    }
+
+    pub(super) fn new_inner_with_measures(
+        options: ImportVlaOptions,
+        ms: MeasurementSet,
+        main_write_session: Option<Msv2MainWriter>,
+        measures: Arc<casa_measures::MeasuresRuntime>,
+    ) -> Result<Self, VlaError> {
+        let observatory = resolve_vla_observatory(measures.as_ref())?;
         let mut writer = Self {
             options,
             ms,
             measures,
+            observatory,
             logical_records_seen: 0,
             logical_records_imported: 0,
             logical_records_skipped: 0,
@@ -185,9 +197,21 @@ impl VlaImportState {
     pub(super) fn push_record(&mut self, record: NormalizedRecord) -> Result<(), VlaError> {
         self.visit_integrations(record, |writer, integration, antennas, baselines| {
             for baseline in baselines {
+                let ant1 = *antennas.get(baseline.antenna1_archive).ok_or_else(|| {
+                    VlaError::import(format!(
+                        "antenna1 archive index {} out of range",
+                        baseline.antenna1_archive
+                    ))
+                })?;
+                let ant2 = *antennas.get(baseline.antenna2_archive).ok_or_else(|| {
+                    VlaError::import(format!(
+                        "antenna2 archive index {} out of range",
+                        baseline.antenna2_archive
+                    ))
+                })?;
                 writer.add_main_row(
-                    antennas[baseline.antenna1_archive],
-                    antennas[baseline.antenna2_archive],
+                    ant1,
+                    ant2,
                     integration.field,
                     integration.observation,
                     integration.data_description,
@@ -225,8 +249,8 @@ impl VlaImportState {
         let field_key = FieldKey {
             source_name: record.source_name.clone(),
             calibration_code: record.calibration_code.clone(),
-            ra_bits: source_direction[0].to_bits(),
-            dec_bits: source_direction[1].to_bits(),
+            ra_bits: canonical_f64_bits(source_direction[0]),
+            dec_bits: canonical_f64_bits(source_direction[1]),
         };
         let source_id = self.ensure_source(&record, &field_key, source_direction)?;
         let field_id = self.ensure_field(&record, &field_key, source_direction, source_id)?;
@@ -259,7 +283,10 @@ impl VlaImportState {
         let mut current_spectral_windows = [None; 4];
 
         for group in record.groups {
-            let polarization_id = self.ensure_polarization(&group.baselines[0].corr_types)?;
+            let Some(first_baseline) = group.baselines.first() else {
+                continue;
+            };
+            let polarization_id = self.ensure_polarization(&first_baseline.corr_types)?;
             let preferred = group
                 .cda_ids
                 .first()
@@ -272,8 +299,10 @@ impl VlaImportState {
                 ms_direction_epoch,
                 preferred,
             )?;
+            let spw_index = usize::try_from(spectral_window_id)
+                .map_err(|_| VlaError::import("SPECTRAL_WINDOW row index is negative"))?;
             for id in group.cda_ids {
-                current_spectral_windows[id.index()] = Some(spectral_window_id as usize);
+                current_spectral_windows[id.index()] = Some(spw_index);
             }
             let data_desc_id = self.ensure_data_description(spectral_window_id, polarization_id)?;
             group_data_desc_ids.push(data_desc_id);
@@ -293,7 +322,10 @@ impl VlaImportState {
 
         let scan_number = if new_scan {
             let scan_number = self.next_scan_number;
-            self.next_scan_number += 1;
+            self.next_scan_number = self
+                .next_scan_number
+                .checked_add(1)
+                .ok_or_else(|| VlaError::import("SCAN_NUMBER overflow"))?;
             self.current_scan_by_array.insert(array_id, scan_number);
             scan_number
         } else {
@@ -343,7 +375,7 @@ impl VlaImportState {
             )),
         );
         main.set_column_keywords("SCAN_NUMBER", scan_keywords);
-        self.perf_summary.finish_metadata_ns = finish_started.elapsed().as_nanos() as u64;
+        self.perf_summary.finish_metadata_ns = elapsed_nanos(finish_started);
         let save_started = Instant::now();
         let main_write_session = self
             .main_write_session
@@ -362,9 +394,8 @@ impl VlaImportState {
         self.perf_summary.write_bytes = write_telemetry.bytes_written;
         self.perf_summary.write_peak_planned_resident_bytes =
             write_telemetry.maximum_resident_bytes;
-        let result = Ok(());
-        self.perf_summary.save_ns = save_started.elapsed().as_nanos() as u64;
-        result
+        self.perf_summary.save_ns = elapsed_nanos(save_started);
+        Ok(())
     }
 
     fn ensure_direction_epoch(
@@ -509,7 +540,7 @@ impl VlaImportState {
                 .map_err(|_| VlaError::import("OBSERVATION row count too large"))?;
             self.archive_observation = Some(ArchiveObservation {
                 id,
-                projects: String::new(),
+                projects: Vec::new(),
                 start: record.time_seconds,
                 end: record.time_seconds,
             });
@@ -518,13 +549,16 @@ impl VlaImportState {
             .archive_observation
             .as_mut()
             .expect("initialized above");
-        if !observation.projects.contains(&record.project) {
-            if !observation.projects.is_empty() {
-                observation.projects.push(' ');
-            }
-            observation.projects.push_str(&record.project);
+        if !record.project.is_empty()
+            && !observation
+                .projects
+                .iter()
+                .any(|existing| existing == &record.project)
+        {
+            observation.projects.push(record.project.clone());
         }
-        observation.end = record.time_seconds;
+        observation.start = observation.start.min(record.time_seconds);
+        observation.end = observation.end.max(record.time_seconds);
         Ok(observation.id)
     }
 
@@ -567,7 +601,7 @@ impl VlaImportState {
                 ),
                 (
                     "PROJECT",
-                    Value::Scalar(ScalarValue::String(observation.projects)),
+                    Value::Scalar(ScalarValue::String(observation.projects.join(" "))),
                 ),
                 (
                     "RELEASE_DATE",
@@ -837,6 +871,7 @@ impl VlaImportState {
                 direction_epoch,
                 self.options.frequencytol_hz,
                 measures.clone(),
+                &self.observatory,
             )? {
                 return Ok(entry.row);
             }
@@ -844,25 +879,42 @@ impl VlaImportState {
         let freq_group = if let Some(group) = self.pending_record_freq_group {
             group
         } else {
-            self.current_freq_group += 1;
+            self.current_freq_group = self
+                .current_freq_group
+                .checked_add(1)
+                .ok_or_else(|| VlaError::import("FREQ_GROUP overflow"))?;
             self.pending_record_freq_group = Some(self.current_freq_group);
             self.current_freq_group
         };
 
-        let frame =
-            spectral_conversion_frame(time_seconds, source_direction, direction_epoch, measures)?;
         let ref_freq = spectral_reference_frequency(descriptor);
         let meas_freq_ref = frequency_reference_for_descriptor(descriptor);
-        let chan_freq: Vec<f64> = (0..descriptor.num_chan)
-            .map(|index| {
-                descriptor.edge_frequency_hz + (index as f64 + 0.5) * descriptor.channel_width_hz
-            })
-            .map(|hz| convert_topocentric_frequency(hz, meas_freq_ref, &frame))
-            .collect::<Result<Vec<_>, _>>()?;
-        let converted_width = if meas_freq_ref == FrequencyRef::TOPO {
-            descriptor.channel_width_hz
+        let (chan_freq, converted_width) = if meas_freq_ref == FrequencyRef::TOPO {
+            let freqs = (0..descriptor.num_chan)
+                .map(|index| {
+                    descriptor.edge_frequency_hz
+                        + (index as f64 + 0.5) * descriptor.channel_width_hz
+                })
+                .collect();
+            (freqs, descriptor.channel_width_hz)
         } else {
-            convert_topocentric_frequency(descriptor.channel_width_hz, meas_freq_ref, &frame)?
+            let frame = spectral_conversion_frame_with_observatory(
+                time_seconds,
+                source_direction,
+                direction_epoch,
+                measures,
+                self.observatory.clone(),
+            );
+            let freqs = (0..descriptor.num_chan)
+                .map(|index| {
+                    descriptor.edge_frequency_hz
+                        + (index as f64 + 0.5) * descriptor.channel_width_hz
+                })
+                .map(|hz| convert_topocentric_frequency(hz, meas_freq_ref, &frame))
+                .collect::<Result<Vec<_>, _>>()?;
+            let width =
+                convert_topocentric_frequency(descriptor.channel_width_hz, meas_freq_ref, &frame)?;
+            (freqs, width)
         };
         let widths = vec![converted_width; descriptor.num_chan];
         let stored_bandwidth_hz = widths.iter().sum();
@@ -1058,7 +1110,10 @@ impl VlaImportState {
                 sigma,
                 &corr_types,
             )?;
-            self.perf_summary.reorder_baseline_ns += reorder_started.elapsed().as_nanos() as u64;
+            self.perf_summary.reorder_baseline_ns = self
+                .perf_summary
+                .reorder_baseline_ns
+                .saturating_add(elapsed_nanos(reorder_started));
             result
         };
         let row_uvw = if row_ant1 == antenna1_id && row_ant2 == antenna2_id {
@@ -1069,7 +1124,10 @@ impl VlaImportState {
         let row_flag_row = {
             let flag_started = Instant::now();
             let value = flag_row_value(&row_flag)?;
-            self.perf_summary.flag_row_ns += flag_started.elapsed().as_nanos() as u64;
+            self.perf_summary.flag_row_ns = self
+                .perf_summary
+                .flag_row_ns
+                .saturating_add(elapsed_nanos(flag_started));
             value
         };
         {
@@ -1102,9 +1160,144 @@ impl VlaImportState {
                     sigma: &row_sigma,
                 })
                 .map_err(|error| VlaError::import(error.to_string()))?;
-            self.perf_summary.append_main_row_ns += append_started.elapsed().as_nanos() as u64;
+            self.perf_summary.append_main_row_ns = self
+                .perf_summary
+                .append_main_row_ns
+                .saturating_add(elapsed_nanos(append_started));
         }
         self.main_rows_written += 1;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_descriptor() -> SpectralDescriptor {
+        SpectralDescriptor {
+            edge_frequency_hz: 1.375e9,
+            observed_frequency_hz: 1.4e9,
+            channel_width_hz: 5.0e7,
+            num_chan: 1,
+            if_conv_chain: 0,
+            rest_frequency_hz: 0.0,
+            rest_frame: FrequencyFrame::Topocentric,
+            doppler_definition: DopplerDefinition::Radio,
+            doppler_velocity_mps: 0.0,
+            doppler_tracking: false,
+        }
+    }
+
+    fn sample_record(
+        project: &str,
+        time_seconds: f64,
+        dec: f64,
+        empty_baselines: bool,
+    ) -> NormalizedRecord {
+        let data = ArrayValue::Complex32(
+            ArrayD::from_shape_vec(IxDyn(&[4, 1]).f(), vec![Complex32::new(1.0, 0.0); 4]).unwrap(),
+        );
+        let model = ArrayValue::Complex32(
+            ArrayD::from_shape_vec(IxDyn(&[4, 1]).f(), build_model_data(&[5, 6, 7, 8], 1)).unwrap(),
+        );
+        let flag =
+            ArrayValue::Bool(ArrayD::from_shape_vec(IxDyn(&[4, 1]).f(), vec![false; 4]).unwrap());
+        let flag_category = ArrayValue::Bool(
+            ArrayD::from_shape_vec(IxDyn(&[4, 1, 1]).f(), vec![false; 4]).unwrap(),
+        );
+        let weight =
+            ArrayValue::Float32(ArrayD::from_shape_vec(IxDyn(&[4]).f(), vec![1.0; 4]).unwrap());
+        let sigma =
+            ArrayValue::Float32(ArrayD::from_shape_vec(IxDyn(&[4]).f(), vec![1.0; 4]).unwrap());
+        let baselines = if empty_baselines {
+            Vec::new()
+        } else {
+            vec![NormalizedBaselineRow {
+                antenna1_archive: 0,
+                antenna2_archive: 1,
+                corr_types: vec![5, 6, 7, 8],
+                uvw_m: [10.0, 20.0, 30.0],
+                data: data.clone(),
+                corrected_data: data,
+                model_data: model,
+                flag,
+                flag_category,
+                weight,
+                sigma,
+            }]
+        };
+        NormalizedRecord {
+            project: project.to_string(),
+            source_name: "EQUATOR".to_string(),
+            calibration_code: String::new(),
+            source_num_lines: 1,
+            source_direction: [1.0, dec],
+            array_id: 0,
+            time_seconds,
+            integration_seconds: 10.0,
+            direction_epoch: DirectionEpoch::J2000,
+            antennas: vec![
+                NormalizedAntenna {
+                    antenna_id: 1,
+                    name: "VA01".to_string(),
+                    station: "W1".to_string(),
+                    position_itrf_m: [-1_601_185.4, -5_041_977.5, 3_554_875.9],
+                },
+                NormalizedAntenna {
+                    antenna_id: 2,
+                    name: "VA02".to_string(),
+                    station: "W2".to_string(),
+                    position_itrf_m: [-1_601_085.4, -5_041_977.5, 3_554_875.9],
+                },
+            ],
+            groups: vec![NormalizedGroup {
+                descriptor: sample_descriptor(),
+                cda_ids: vec![CdaId::Cda0],
+                baselines,
+            }],
+        }
+    }
+
+    #[test]
+    fn observation_projects_avoid_substring_collisions_and_time_range_orders_out_of_order_records()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let ms_path = dir.path().join("obs-dedup.ms");
+        let ms = MeasurementSet::create(&ms_path, import_builder()).unwrap();
+        let mut writer = VlaImportState::new(ImportVlaOptions::default(), ms, 3, 1).unwrap();
+
+        writer
+            .push_record(sample_record("AG189", 5_097_600_200.0, 0.0, false))
+            .unwrap();
+        // "AG18" is a substring of "AG189", and its timestamp is earlier.
+        writer
+            .push_record(sample_record("AG18", 5_097_600_100.0, -0.0, false))
+            .unwrap();
+        // Duplicate "AG18" must not be repeated; out-of-order later timestamp expands upper bound.
+        writer
+            .push_record(sample_record("AG18", 5_097_600_150.0, 0.0, false))
+            .unwrap();
+        // Empty-baseline group must not panic.
+        writer
+            .push_record(sample_record("AG18", 5_097_600_160.0, 0.0, true))
+            .unwrap();
+        writer.finish().unwrap();
+
+        let reopened = MeasurementSet::open(&ms_path).unwrap();
+        assert_eq!(reopened.field().unwrap().row_count(), 1);
+        assert_eq!(reopened.source().unwrap().row_count(), 1);
+        let obs = reopened.observation().unwrap();
+        assert_eq!(obs.row_count(), 1);
+        let row = obs.table().row_accessor().row(0).unwrap();
+        assert_eq!(
+            row.get("PROJECT"),
+            Some(&Value::Scalar(ScalarValue::String("AG189 AG18".into())))
+        );
+        let Some(Value::Array(ArrayValue::Float64(range))) = row.get("TIME_RANGE") else {
+            panic!("expected Float64 TIME_RANGE");
+        };
+        let bounds: Vec<f64> = range.iter().copied().collect();
+        assert_eq!(bounds, vec![5_097_600_100.0, 5_097_600_200.0]);
     }
 }

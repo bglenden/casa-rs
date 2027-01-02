@@ -180,9 +180,7 @@ impl ImportPerfTracer {
     }
 
     fn monotonic_ns(&self) -> u64 {
-        self.started_at
-            .map(|started| started.elapsed().as_nanos() as u64)
-            .unwrap_or_default()
+        self.started_at.map(elapsed_nanos).unwrap_or_default()
     }
 
     fn emit_import_completed(
@@ -195,11 +193,12 @@ impl ImportPerfTracer {
         if self.started_at.is_none() {
             return;
         }
-        let attributed_ns = summary.create_measurement_set_ns
-            + summary.normalize_record_ns
-            + summary.push_record_ns
-            + summary.finish_metadata_ns
-            + summary.save_ns;
+        let attributed_ns = summary
+            .create_measurement_set_ns
+            .saturating_add(summary.normalize_record_ns)
+            .saturating_add(summary.push_record_ns)
+            .saturating_add(summary.finish_metadata_ns)
+            .saturating_add(summary.save_ns);
         let event = ImportPerfEvent {
             kind: ImportPerfEventKind::ImportCompleted,
             monotonic_ns: self.monotonic_ns(),
@@ -260,6 +259,10 @@ impl ImportPerfTracer {
             let _ = file.flush();
         }
     }
+}
+
+pub(super) fn elapsed_nanos(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX)
 }
 
 fn open_append_file(path: &std::path::Path) -> Option<File> {
@@ -370,13 +373,13 @@ pub fn import_archive_with_history(
     history: Option<&casa_mstransform::TransformTaskHistory>,
 ) -> Result<ImportReport, VlaError> {
     let total_started = Instant::now();
-    let mut perf_tracer = ImportPerfTracer::from_env();
     let selection = ArchiveSelection::new(options)?;
     let vis = options.effective_vis_for_import()?;
     if options.outformat == ImportVlaFormat::Msv4 {
         return msv4::import(options, &selection, vis, history.is_some());
     }
     let output = ImportOutput::prepare(&vis, history.is_some())?;
+    let mut perf_tracer = ImportPerfTracer::from_env();
     let (write_plan, flag_shapes) = plan_import_main_arrays(options, &selection, &vis)?;
 
     let create_started = Instant::now();
@@ -387,7 +390,7 @@ pub fn import_archive_with_history(
 
     let mut writer =
         VlaImportState::new_with_write_session(options.clone(), ms, main_write_session)?;
-    writer.perf_summary.create_measurement_set_ns = create_started.elapsed().as_nanos() as u64;
+    writer.perf_summary.create_measurement_set_ns = elapsed_nanos(create_started);
     set_flag_category_names(writer.ms.main_table_mut())?;
     let mut info = writer.ms.main_table().info().clone();
     info.sub_type = "VLA".into();
@@ -404,6 +407,9 @@ pub fn import_archive_with_history(
         VlaImportState::push_record,
     )?;
     writer.finish()?;
+    let report = writer.report(vis, Vec::new());
+    let perf_summary = writer.perf_summary;
+    drop(writer);
     if let Some(history) = history {
         casa_mstransform::append_task_history(output.path(), history)
             .map_err(|error| VlaError::import(error.to_string()))?;
@@ -413,12 +419,11 @@ pub fn import_archive_with_history(
             .map_err(|error| VlaError::import(error.to_string()))?;
     }
     output.publish()?;
-    let report = writer.report(vis, Vec::new());
     perf_tracer.emit_import_completed(
         &report.vis,
         &report,
-        writer.perf_summary,
-        total_started.elapsed().as_nanos() as u64,
+        perf_summary,
+        elapsed_nanos(total_started),
     );
     Ok(report)
 }
@@ -469,21 +474,27 @@ fn process_archive_records(
             }
             writer.logical_records_seen += 1;
             let normalize_started = Instant::now();
-            let normalized = normalize_record(
+            let normalized = normalize_record_with_observatory(
                 &record,
                 options,
                 selection,
                 writer.measures.as_ref(),
+                Some(&writer.observatory),
                 &mut frequency_tolerance,
             )?;
-            writer.perf_summary.normalize_record_ns +=
-                normalize_started.elapsed().as_nanos() as u64;
+            writer.perf_summary.normalize_record_ns = writer
+                .perf_summary
+                .normalize_record_ns
+                .saturating_add(elapsed_nanos(normalize_started));
             if let Some(normalized) = normalized {
                 writer.logical_records_imported += 1;
                 writer.options.frequencytol_hz = frequency_tolerance;
                 let push_started = Instant::now();
                 push(writer, normalized)?;
-                writer.perf_summary.push_record_ns += push_started.elapsed().as_nanos() as u64;
+                writer.perf_summary.push_record_ns = writer
+                    .perf_summary
+                    .push_record_ns
+                    .saturating_add(elapsed_nanos(push_started));
             } else {
                 writer.logical_records_skipped += 1;
                 writer.note_skipped_record();

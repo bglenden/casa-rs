@@ -38,6 +38,7 @@ pub(super) fn same_spectral_window_shape(
         && (stored_bandwidth - requested_bandwidth).abs() <= requested_bandwidth.abs() / 4.0
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn spectral_window_matches(
     existing: &SpectralWindowEntry,
     descriptor: &SpectralDescriptor,
@@ -46,6 +47,7 @@ pub(super) fn spectral_window_matches(
     direction_epoch: DirectionEpoch,
     tolerance_hz: f64,
     measures: Arc<dyn MeasuresProvider>,
+    observatory: &MPosition,
 ) -> Result<bool, VlaError> {
     if !same_spectral_window_shape(
         &existing.descriptor,
@@ -61,35 +63,47 @@ pub(super) fn spectral_window_matches(
         return Ok((existing_reference.hz() - current_reference.hz()).abs() <= tolerance_hz);
     }
 
-    let existing_frame = spectral_conversion_frame(
-        existing.time_seconds,
-        existing.source_direction,
-        existing.direction_epoch,
-        measures.clone(),
-    )?;
-    let current_frame =
-        spectral_conversion_frame(time_seconds, source_direction, direction_epoch, measures)?;
-    let existing_topo = existing_reference
-        .convert_to(FrequencyRef::TOPO, &existing_frame)
-        .map_err(|error| {
-            VlaError::import(format!("convert existing spectral window to TOPO: {error}"))
-        })?
-        .hz();
-    let current_topo = current_reference
-        .convert_to(FrequencyRef::TOPO, &current_frame)
-        .map_err(|error| {
-            VlaError::import(format!("convert current spectral window to TOPO: {error}"))
-        })?
-        .hz();
+    let existing_topo = if existing_reference.refer() == FrequencyRef::TOPO {
+        existing_reference.hz()
+    } else {
+        let existing_frame = spectral_conversion_frame_with_observatory(
+            existing.time_seconds,
+            existing.source_direction,
+            existing.direction_epoch,
+            measures.clone(),
+            observatory.clone(),
+        );
+        existing_reference
+            .convert_to(FrequencyRef::TOPO, &existing_frame)
+            .map_err(|error| {
+                VlaError::import(format!("convert existing spectral window to TOPO: {error}"))
+            })?
+            .hz()
+    };
+    let current_topo = if current_reference.refer() == FrequencyRef::TOPO {
+        current_reference.hz()
+    } else {
+        let current_frame = spectral_conversion_frame_with_observatory(
+            time_seconds,
+            source_direction,
+            direction_epoch,
+            measures,
+            observatory.clone(),
+        );
+        current_reference
+            .convert_to(FrequencyRef::TOPO, &current_frame)
+            .map_err(|error| {
+                VlaError::import(format!("convert current spectral window to TOPO: {error}"))
+            })?
+            .hz()
+    };
     Ok((existing_topo - current_topo).abs() <= tolerance_hz)
 }
 
 pub(super) fn correlation_types_for_group(
     record: &LogicalRecord,
     cda_ids: &[CdaId],
-    n_antennas: usize,
 ) -> Result<Vec<i32>, VlaError> {
-    let _ = n_antennas;
     let mut corr_types = Vec::new();
     for &cda_id in cda_ids {
         for stokes in record
@@ -99,8 +113,8 @@ pub(super) fn correlation_types_for_group(
             corr_types.push(stokes_code(stokes));
         }
     }
-    if corr_types.iter().all(|code| matches!(code, 5..=8)) && corr_types.len() > 1 {
-        let mut standardized = Vec::with_capacity(corr_types.len());
+    if corr_types.len() > 1 {
+        let mut standardized = Vec::with_capacity(corr_types.len().min(4));
         for code in [5, 6, 7, 8] {
             if corr_types.contains(&code) {
                 standardized.push(code);
@@ -182,33 +196,56 @@ pub(super) fn doppler_reference_for_definition(definition: DopplerDefinition) ->
     }
 }
 
+pub(super) fn resolve_vla_observatory(
+    measures: &dyn MeasuresProvider,
+) -> Result<MPosition, VlaError> {
+    MPosition::from_observatory_name(DEFAULT_TELESCOPE_NAME, measures)
+        .map_err(|error| VlaError::import(format!("read VLA observatory position: {error}")))?
+        .ok_or_else(|| {
+            VlaError::import("resolve observatory position for VLA from measures catalog")
+        })
+}
+
+pub(super) fn spectral_conversion_frame_with_observatory(
+    time_seconds: f64,
+    source_direction: [f64; 2],
+    direction_epoch: DirectionEpoch,
+    measures: Arc<dyn MeasuresProvider>,
+    observatory: MPosition,
+) -> MeasFrame {
+    let direction = MDirection::from_angles(
+        source_direction[0],
+        source_direction[1],
+        direction_reference_for_epoch(direction_epoch),
+    );
+    MeasFrame::new()
+        .with_measures(measures)
+        .with_epoch(MEpoch::from_mjd(time_seconds / 86_400.0, EpochRef::TAI))
+        .with_position(observatory)
+        .with_direction(direction)
+}
+
+#[cfg(test)]
 pub(super) fn spectral_conversion_frame(
     time_seconds: f64,
     source_direction: [f64; 2],
     direction_epoch: DirectionEpoch,
     measures: Arc<dyn MeasuresProvider>,
 ) -> Result<MeasFrame, VlaError> {
-    let observatory = MPosition::from_observatory_name(DEFAULT_TELESCOPE_NAME, measures.as_ref())
-        .map_err(|error| VlaError::import(format!("read VLA observatory position: {error}")))?
-        .ok_or_else(|| {
-            VlaError::import("resolve observatory position for VLA from measures catalog")
-        })?;
-    let direction = MDirection::from_angles(
-        source_direction[0],
-        source_direction[1],
-        direction_reference_for_epoch(direction_epoch),
-    );
-    Ok(MeasFrame::new()
-        .with_measures(measures)
-        .with_epoch(MEpoch::from_mjd(time_seconds / 86_400.0, EpochRef::TAI))
-        .with_position(observatory)
-        .with_direction(direction))
+    let observatory = resolve_vla_observatory(measures.as_ref())?;
+    Ok(spectral_conversion_frame_with_observatory(
+        time_seconds,
+        source_direction,
+        direction_epoch,
+        measures,
+        observatory,
+    ))
 }
 
 pub(super) fn direction_reference_for_epoch(epoch: DirectionEpoch) -> DirectionRef {
     match epoch {
         DirectionEpoch::J2000 => DirectionRef::J2000,
-        DirectionEpoch::B1950Vla => DirectionRef::B1950,
+        DirectionEpoch::B1950Vla => DirectionRef::B1950Vla,
         DirectionEpoch::Apparent => DirectionRef::APP,
         DirectionEpoch::Unknown(_) => DirectionRef::J2000,
     }
@@ -226,11 +263,15 @@ pub(super) fn convert_topocentric_frequency(
 }
 
 pub(super) fn format_sigfigs(value: f64, sigfigs: usize) -> String {
+    if !value.is_finite() {
+        return value.to_string();
+    }
     if value == 0.0 {
         return "0".to_string();
     }
-    let digits_before = value.abs().log10().floor() as i32 + 1;
-    let decimals = (sigfigs as i32 - digits_before).max(0) as usize;
+    let digits_before = (value.abs().log10().floor() as i32).saturating_add(1);
+    let sigfigs_i32 = sigfigs.min(17) as i32;
+    let decimals = sigfigs_i32.saturating_sub(digits_before).clamp(0, 350) as usize;
     let mut formatted = format!("{value:.decimals$}");
     if formatted.contains('.') {
         while formatted.ends_with('0') {
@@ -241,4 +282,39 @@ pub(super) fn format_sigfigs(value: f64, sigfigs: usize) -> String {
         }
     }
     formatted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_sigfigs_handles_nonfinite_negative_zero_and_large_sigfigs() {
+        assert_eq!(format_sigfigs(f64::INFINITY, 3), "inf");
+        assert_eq!(format_sigfigs(f64::NEG_INFINITY, 3), "-inf");
+        assert_eq!(format_sigfigs(f64::NAN, 3), "NaN");
+        assert_eq!(format_sigfigs(-0.0, 3), "0");
+        assert_eq!(format_sigfigs(24.414_062_5, 3), "24.4");
+        assert_eq!(format_sigfigs(12.5, usize::MAX), "12.5");
+    }
+
+    #[test]
+    fn b1950_vla_epoch_maps_to_b1950_vla_and_converts_topo_to_lsrk() {
+        assert_eq!(
+            direction_reference_for_epoch(DirectionEpoch::B1950Vla),
+            DirectionRef::B1950Vla
+        );
+        let runtime = casa_measures::MeasuresRuntime::open_discovered(Default::default()).unwrap();
+        let frame = spectral_conversion_frame(
+            4_558_025_017.500_007,
+            [1.443_999_371_095_779_5, 0.236_177_707_124_895_28],
+            DirectionEpoch::B1950Vla,
+            Arc::new(runtime),
+        )
+        .unwrap();
+        let converted =
+            convert_topocentric_frequency(23_689_651_393.610_19, FrequencyRef::LSRK, &frame)
+                .unwrap();
+        assert!(converted.is_finite() && converted > 23.6e9, "{converted}");
+    }
 }
