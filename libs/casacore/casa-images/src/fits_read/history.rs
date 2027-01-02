@@ -25,7 +25,11 @@ fn history_number(token: &str) -> Option<f64> {
         rest = fraction.trim_start_matches(|c: char| c.is_ascii_digit());
     }
     if let Some(exponent) = rest.strip_prefix(['e', 'E']) {
-        rest = after_signed_digits(exponent);
+        let unsigned = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+        let after = unsigned.trim_start_matches(|c: char| c.is_ascii_digit());
+        if after.len() < unsigned.len() {
+            rest = after;
+        }
     }
     token[..token.len() - rest.len()]
         .parse::<f64>()
@@ -70,8 +74,12 @@ pub(super) fn history_from_cards(
     preserve_casacore_location: bool,
 ) -> Vec<ImageHistoryRow> {
     let cards = cards.iter().filter_map(|card| {
-        card.strip_prefix("HISTORY ")
-            .map(|line| line.trim_end().to_string())
+        if card == "HISTORY" {
+            Some(String::new())
+        } else {
+            card.strip_prefix("HISTORY ")
+                .map(|line| line.trim_end().to_string())
+        }
     });
     let mut entries = Vec::new();
     let mut group = String::new();
@@ -103,6 +111,8 @@ pub(super) fn history_from_cards(
     entries
 }
 
+const MAX_FITS_HEADER_CARDS: usize = 1_048_576;
+
 /// Reads the primary FITS header card images in file order, including HISTORY cards. An unreadable or
 /// malformed header returns an image error.
 pub fn read_cards(path: &Path) -> Result<Vec<String>, ImageError> {
@@ -114,8 +124,18 @@ pub fn read_cards(path: &Path) -> Result<Vec<String>, ImageError> {
         let mut card = [0; 80];
         file.read_exact(&mut card)
             .map_err(|error| ImageError::Io(error.to_string()))?;
+        if cards.is_empty() && !card.starts_with(b"SIMPLE") {
+            return Err(ImageError::InvalidMetadata(
+                "invalid FITS primary header".into(),
+            ));
+        }
         if &card[..8] == b"END     " {
             break;
+        }
+        if cards.len() >= MAX_FITS_HEADER_CARDS {
+            return Err(ImageError::InvalidMetadata(
+                "FITS primary header exceeds maximum card limit".into(),
+            ));
         }
         cards.push(String::from_utf8_lossy(&card).into_owned());
     }
@@ -185,6 +205,84 @@ fn parse_time(value: &str) -> Option<f64> {
         clock.next()?.parse().ok()?,
         clock.next()?.parse().ok()?,
     );
+    if date.next().is_some() || clock.next().is_some() {
+        return None;
+    }
     casa_core::quanta::time::MvTime::from_ymd_hms_utc(year, month, day, hour, minute, second)
         .map(|time| time.as_mjd_seconds())
+}
+
+pub(super) fn read_hdu_cards(fits: &mut fitsio::FitsFile) -> Result<Vec<String>, ImageError> {
+    let (mut count, mut more, mut status) = (0, 0, 0);
+    // SAFETY: the fitsio file is open on the image HDU and all outputs are live.
+    unsafe { fitsio::sys::ffghsp(fits.as_raw(), &mut count, &mut more, &mut status) };
+    fitsio::errors::check_status(status).map_err(|error| ImageError::Io(error.to_string()))?;
+    let capacity = usize::try_from(count)
+        .map_err(|_| ImageError::InvalidMetadata("invalid FITS header card count".into()))?;
+    let mut cards = Vec::new();
+    cards
+        .try_reserve_exact(capacity)
+        .map_err(|_| ImageError::InvalidMetadata("FITS header is too large".into()))?;
+    for index in 1..=count {
+        let mut buffer = [0; 81];
+        // SAFETY: CFITSIO writes one card, at most 80 bytes and a terminator.
+        unsafe { fitsio::sys::ffgrec(fits.as_raw(), index, buffer.as_mut_ptr(), &mut status) };
+        fitsio::errors::check_status(status).map_err(|error| ImageError::Io(error.to_string()))?;
+        // SAFETY: a successful ffgrec NUL-terminates its output.
+        cards.push(
+            unsafe { std::ffi::CStr::from_ptr(buffer.as_ptr()) }
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
+    Ok(cards)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_number_stops_before_non_exponent_suffixes() {
+        assert_eq!(history_number("45.0East"), Some(45.0));
+        assert_eq!(history_number("1.5e+deg"), Some(1.5));
+        assert_eq!(history_number("3.5E-2,"), Some(0.035));
+        assert_eq!(history_number("-0.25deg"), Some(-0.25));
+        assert_eq!(history_number("East"), None);
+    }
+
+    #[test]
+    fn history_from_cards_keeps_trimmed_blank_history_cards_in_logtable() {
+        let cards = vec![
+            "HISTORY CASA START LOGTABLE".into(),
+            "HISTORY 2026-01-02T03:04:05 INFO SRCCODE='src' OBJID='obj'".into(),
+            "HISTORY".into(),
+            "HISTORY 2026-01-02T03:04:06 WARN SRCCODE='src2' OBJID='obj2'".into(),
+            "HISTORY second message".into(),
+            "HISTORY CASA END LOGTABLE".into(),
+        ];
+        let rows = history_from_cards(&cards, false);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].entry.priority, "INFO");
+        assert_eq!(rows[0].entry.message, "");
+        assert!(rows[0].entry.time_mjd_seconds > 0.0);
+        assert_eq!(rows[1].entry.priority, "WARN");
+        assert_eq!(rows[1].entry.message, "second message");
+    }
+
+    #[test]
+    fn read_cards_rejects_non_fits_files_without_scanning_payload() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("not.fits");
+        std::fs::write(&path, vec![b'X'; 4096]).unwrap();
+        let err = read_cards(&path).unwrap_err();
+        assert!(matches!(err, ImageError::InvalidMetadata(_)));
+    }
+
+    #[test]
+    fn parse_time_rejects_trailing_date_or_clock_segments() {
+        assert!(parse_time("2026-01-02T03:04:05").is_some());
+        assert!(parse_time("2026-01-02-99T03:04:05").is_none());
+        assert!(parse_time("2026-01-02T03:04:05:06").is_none());
+    }
 }
