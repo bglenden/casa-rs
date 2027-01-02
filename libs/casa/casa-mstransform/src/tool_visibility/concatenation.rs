@@ -7,6 +7,7 @@ use casa_core::ArrayValue;
 use casa_tables::{RequiredScalarColumnValues, Table};
 use ndarray::ArrayD;
 
+use super::baseline_axis::{element_count, filled};
 use super::{input, shaped};
 use casa_ms::MsResult;
 
@@ -23,7 +24,10 @@ pub(crate) fn member_rows<'a>(
 ) -> Vec<MemberRows<'a>> {
     if tables.is_empty()
         || rows.is_empty()
-        || tables.iter().map(Table::row_count).sum::<usize>() != total_rows
+        || tables
+            .iter()
+            .try_fold(0_usize, |sum, table| sum.checked_add(table.row_count()))
+            != Some(total_rows)
     {
         return Vec::new();
     }
@@ -72,19 +76,36 @@ pub(crate) fn member_rows<'a>(
     selected
 }
 
-fn restore_order<T: Copy>(values: Vec<T>, members: &[MemberRows<'_>], elements: usize) -> Vec<T> {
-    if values.is_empty() || members[0].output_positions.is_empty() {
-        return values;
+fn restore_order<T: Copy>(
+    values: Vec<T>,
+    members: &[MemberRows<'_>],
+    elements: usize,
+) -> MsResult<Vec<T>> {
+    if values.is_empty()
+        || members
+            .first()
+            .is_none_or(|m| m.output_positions.is_empty())
+    {
+        return Ok(values);
     }
-    let mut restored = vec![values[0]; values.len()];
+    if elements == 0 {
+        return Err(input("concatenated scalar width must be positive"));
+    }
+    let mut restored = filled(values.len(), values[0])?;
     let positions = members
         .iter()
         .flat_map(|part| part.output_positions.iter().copied());
     for (source, destination) in values.chunks_exact(elements).zip(positions) {
-        let start = destination * elements;
-        restored[start..start + elements].copy_from_slice(source);
+        let start = destination
+            .checked_mul(elements)
+            .ok_or_else(|| input("concatenated output position overflow"))?;
+        let end = start
+            .checked_add(elements)
+            .filter(|&end| end <= restored.len())
+            .ok_or_else(|| input("concatenated output position out of bounds"))?;
+        restored[start..end].copy_from_slice(source);
     }
-    restored
+    Ok(restored)
 }
 
 pub(crate) fn concatenate_scalars(
@@ -119,10 +140,10 @@ pub(crate) fn concatenate_scalars(
     {
         for column in values.values_mut() {
             match column {
-                Bool(values) => *values = restore_order(std::mem::take(values), members, 1),
-                Int32(values) => *values = restore_order(std::mem::take(values), members, 1),
-                Float32(values) => *values = restore_order(std::mem::take(values), members, 1),
-                Float64(values) => *values = restore_order(std::mem::take(values), members, 1),
+                Bool(values) => *values = restore_order(std::mem::take(values), members, 1)?,
+                Int32(values) => *values = restore_order(std::mem::take(values), members, 1)?,
+                Float32(values) => *values = restore_order(std::mem::take(values), members, 1)?,
+                Float64(values) => *values = restore_order(std::mem::take(values), members, 1)?,
             }
         }
     }
@@ -133,32 +154,47 @@ pub(super) fn concatenate_arrays(
     members: &[MemberRows<'_>],
     read: impl Fn(&Table, &[usize]) -> MsResult<ArrayValue>,
 ) -> MsResult<ArrayValue> {
-    let (initial_member, remaining) = members.split_first().expect("nonempty selected members");
+    let Some((initial_member, remaining)) = members.split_first() else {
+        return Err(input("no concatenated members selected"));
+    };
     let first = read(initial_member.table, &initial_member.rows)?;
     if remaining.is_empty() && initial_member.output_positions.is_empty() {
         return Ok(first);
     }
-    let total_rows = remaining.iter().map(|part| part.rows.len()).sum::<usize>();
+    let total_rows = remaining
+        .iter()
+        .try_fold(0_usize, |sum, part| sum.checked_add(part.rows.len()))
+        .ok_or_else(|| input("concatenated visibility array is too large"))?;
     macro_rules! concatenate {
         ($variant:ident, $first:ident) => {{
             let mut shape = $first.shape().to_vec();
-            let axis = shape.len() - 1;
+            let axis = shape
+                .len()
+                .checked_sub(1)
+                .ok_or_else(|| input("concatenated array has no row axis"))?;
             if shape[axis] != initial_member.rows.len() {
                 return Err(input(
                     "concatenated array row count does not match its selection",
                 ));
             }
             let initial = mem_order(&$first)?;
-            let elements = shape[..axis].iter().product();
-            let expected = (shape[axis] + total_rows)
+            let elements = element_count(&shape[..axis])?;
+            let all_rows = shape[axis]
+                .checked_add(total_rows)
+                .ok_or_else(|| input("concatenated visibility array is too large"))?;
+            let expected = all_rows
                 .checked_mul(elements)
                 .ok_or_else(|| input("concatenated visibility array is too large"))?;
             let mut values = if initial_member.output_positions.is_empty() || initial.is_empty() {
-                Vec::with_capacity(expected)
+                let mut buffer = Vec::new();
+                buffer
+                    .try_reserve_exact(expected)
+                    .map_err(|_| input("cannot allocate concatenated visibility array"))?;
+                buffer
             } else {
-                vec![initial[0]; expected]
+                filled(expected, initial[0])?
             };
-            append_cells(&mut values, initial, initial_member, elements);
+            append_cells(&mut values, initial, initial_member, elements)?;
             drop($first);
             for part in remaining {
                 let ArrayValue::$variant(block) = read(part.table, &part.rows)? else {
@@ -173,7 +209,7 @@ pub(super) fn concatenate_arrays(
                     ));
                 }
                 shape[axis] += block.shape()[axis];
-                append_cells(&mut values, mem_order(&block)?, part, elements);
+                append_cells(&mut values, mem_order(&block)?, part, elements)?;
             }
             Ok(ArrayValue::$variant(shaped(&shape, values)?))
         }};
@@ -193,19 +229,64 @@ fn append_cells<T: Copy>(
     cells: &[T],
     member: &MemberRows<'_>,
     elements: usize,
-) {
+) -> MsResult<()> {
     if member.output_positions.is_empty() {
         output.extend_from_slice(cells);
     } else if elements != 0 {
         for (cell, &position) in cells.chunks_exact(elements).zip(&member.output_positions) {
-            let first = position * elements;
-            output[first..first + elements].copy_from_slice(cell);
+            let first = position
+                .checked_mul(elements)
+                .ok_or_else(|| input("concatenated output position overflow"))?;
+            let end = first
+                .checked_add(elements)
+                .filter(|&end| end <= output.len())
+                .ok_or_else(|| input("concatenated output position out of bounds"))?;
+            output[first..end].copy_from_slice(cell);
         }
     }
+    Ok(())
 }
 
 fn mem_order<T>(block: &ArrayD<T>) -> MsResult<&[T]> {
     block
         .as_slice_memory_order()
         .ok_or_else(|| input("visibility block is not contiguous"))
+}
+
+#[cfg(test)]
+mod tests {
+    use casa_core::{PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
+    use casa_tables::{ColumnSchema, TableSchema};
+    use ndarray::IxDyn;
+
+    use super::*;
+
+    #[test]
+    fn concatenate_arrays_rejects_empty_members_and_zero_dim_arrays() {
+        assert!(concatenate_arrays(&[], |_, _| unreachable!()).is_err());
+
+        let schema = TableSchema::new(vec![ColumnSchema::scalar(
+            "DATA_DESC_ID",
+            PrimitiveType::Int32,
+        )])
+        .unwrap();
+        let mut table = Table::with_schema_memory(schema);
+        for _ in 0..2 {
+            table
+                .add_row(RecordValue::new(vec![RecordField::new(
+                    "DATA_DESC_ID",
+                    Value::Scalar(ScalarValue::Int32(0)),
+                )]))
+                .unwrap();
+        }
+        let parts = member_rows(std::slice::from_ref(&table), 2, &[1, 0]);
+        assert_eq!(parts.len(), 1);
+        let err = concatenate_arrays(&parts, |_, _| {
+            Ok(ArrayValue::Float32(
+                ArrayD::from_shape_vec(IxDyn(&[]), vec![1.0]).unwrap(),
+            ))
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("no row axis"), "{err}");
+    }
 }

@@ -123,14 +123,15 @@ impl Conversion {
             let variance = product
                 .noise
                 .iter()
-                .try_fold(0.0, |variance, &(index, square)| {
+                .try_fold(0.0_f64, |variance, &(index, square)| {
                     let weight = samples[index];
-                    (weight.is_finite() && weight > 0.0).then_some(variance + square / weight)
+                    (weight.is_finite() && weight > 0.0)
+                        .then_some(variance + f64::from(square) / f64::from(weight))
                 });
             output.push(
                 variance
-                    .filter(|&value| value > 0.0)
-                    .map_or(0.0, f32::recip),
+                    .filter(|&value| value.is_finite() && value > 0.0)
+                    .map_or(0.0, |value| value.recip() as f32),
             );
         }
         Ok(())
@@ -141,9 +142,12 @@ impl Conversion {
             let variance = product
                 .noise
                 .iter()
-                .map(|&(index, square)| square * samples[index].powi(2))
-                .sum::<f32>();
-            output.push(variance.sqrt());
+                .map(|&(index, square)| {
+                    let sigma = f64::from(samples[index]);
+                    f64::from(square) * sigma * sigma
+                })
+                .sum::<f64>();
+            output.push(variance.sqrt() as f32);
         }
         Ok(())
     }
@@ -293,4 +297,31 @@ fn receptors(code: i32) -> ([Complex64; 2], [Complex64; 2], f64) {
         _ => unreachable!("polarization type validated before projection"),
     };
     (left[index % 4 / 2], right[index % 2], scale)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn converted_sigma_and_weight_avoid_f32_overflow_and_underflow() {
+        let conv = Conversion::new(&[5, 8], &[StokesType::I]);
+        let large_sigma = 2.0e19_f32;
+        assert!((large_sigma * large_sigma).is_infinite());
+        let mut sigmas = Vec::new();
+        conv.append_sigmas(&[large_sigma, large_sigma], &mut sigmas)
+            .unwrap();
+        let expected_sigma = (f64::from(large_sigma) / 2.0_f64.sqrt()) as f32;
+        assert!(sigmas[0].is_finite());
+        assert!((sigmas[0] - expected_sigma).abs() / expected_sigma < 1e-6);
+
+        let tiny_weight = 1.0e-40_f32;
+        assert!((0.25_f32 / tiny_weight).is_infinite());
+        let mut weights = Vec::new();
+        conv.append_weights(&[tiny_weight, tiny_weight], &mut weights)
+            .unwrap();
+        let expected_weight = (2.0_f64 * f64::from(tiny_weight)) as f32;
+        assert!(weights[0] > 0.0 && weights[0].is_finite());
+        assert!((weights[0] - expected_weight).abs() / expected_weight < 1e-4);
+    }
 }

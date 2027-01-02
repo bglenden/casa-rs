@@ -17,6 +17,12 @@ pub(super) fn largest_signed_uv(
 ) -> Result<Option<f64>, SimobserveError> {
     let mut largest = None;
     visit_simulation_uvw(path, resources, &mut |[u, v, _]| {
+        if !u.is_finite() || !v.is_finite() {
+            return Err(SimobserveError::Table {
+                table: path.to_path_buf(),
+                reason: "UVW: nonfinite UVW".into(),
+            });
+        }
         largest = Some(largest.unwrap_or(f64::NEG_INFINITY).max(u).max(v));
         Ok(())
     })?;
@@ -29,9 +35,12 @@ pub(super) fn has_nonzero_uvw(
     resources: &SessionResources,
 ) -> Result<bool, SimobserveError> {
     let mut nonzero = false;
-    visit_simulation_uvw(path, resources, &mut |uvw| {
-        nonzero |= uvw.into_iter().all(f64::is_finite) && uvw.into_iter().any(|value| value != 0.0);
-        Ok(())
+    visit_simulation_uvw_until(path, resources, &mut |uvw| {
+        if uvw.into_iter().all(f64::is_finite) && uvw.into_iter().any(|value| value != 0.0) {
+            nonzero = true;
+            return Ok(ControlFlow::Break(()));
+        }
+        Ok(ControlFlow::Continue(()))
     })?;
     Ok(nonzero)
 }
@@ -48,8 +57,19 @@ pub fn visit_simulation_uvw(
     resources: &SessionResources,
     visit: &mut dyn FnMut([f64; 3]) -> Result<(), SimobserveError>,
 ) -> Result<(), SimobserveError> {
+    visit_simulation_uvw_until(path, resources, &mut |uvw| {
+        visit(uvw)?;
+        Ok(ControlFlow::Continue(()))
+    })
+}
+
+fn visit_simulation_uvw_until(
+    path: &Path,
+    resources: &SessionResources,
+    visit: &mut dyn FnMut([f64; 3]) -> Result<ControlFlow<()>, SimobserveError>,
+) -> Result<(), SimobserveError> {
     let (host, policy) = (resources.host(), resources.policy());
-    let budget = free_memory(host, policy) as usize;
+    let budget = usize::try_from(free_memory(host, policy)).unwrap_or(usize::MAX);
     let mut reservation = Reservation::none();
     let mut refusal = None;
     let mut visitor_error = None;
@@ -76,13 +96,13 @@ pub fn visit_simulation_uvw(
                     Err(ObservationError::OverBudget {
                         what: "simobserve's stored UVW survey",
                         required: wanted,
-                        budget: reservation.memory() as usize,
+                        budget: usize::try_from(reservation.memory()).unwrap_or(usize::MAX),
                     })
                 }
             }
         },
         &mut |uvw| match visit(uvw) {
-            Ok(()) => ControlFlow::Continue(()),
+            Ok(flow) => flow,
             Err(error) => {
                 visitor_error = Some(error);
                 ControlFlow::Break(())

@@ -186,21 +186,24 @@ impl ClipColumns {
         first_rows: &BTreeMap<i32, usize>,
         path: &str,
     ) -> Result<(), FlaggingError> {
+        if first_rows.is_empty() {
+            return Ok(());
+        }
+        let spws: Vec<i32> = first_rows.keys().copied().collect();
+        let rows: Vec<usize> = first_rows.values().copied().collect();
         for operand in std::iter::once(&mut self.primary).chain(self.average_weights.iter_mut()) {
             if operand.scalar_fallback.is_none() {
                 continue;
             }
-            for (&spw, &row) in first_rows {
-                let value = table
-                    .column_accessor(operand.name)
-                    .and_then(|column| column.array_cells_owned_uncached(&[row]))
-                    .map_err(|source| FlaggingError::MutateFlags {
-                        path: path.to_string(),
-                        reason: format!("read first selected {} row {row}: {source}", operand.name),
-                    })?;
-                operand
-                    .fallback_windows
-                    .insert(spw, value.first().is_some_and(Option::is_none));
+            let values = table
+                .column_accessor(operand.name)
+                .and_then(|column| column.array_cells_owned_uncached(&rows))
+                .map_err(|source| FlaggingError::MutateFlags {
+                    path: path.to_string(),
+                    reason: format!("read first selected {} rows: {source}", operand.name),
+                })?;
+            for (&spw, value) in spws.iter().zip(values) {
+                operand.fallback_windows.insert(spw, value.is_none());
             }
         }
         Ok(())
@@ -296,7 +299,21 @@ impl ClipColumn {
         let cells = read(self.name)?;
         let mut fallback = None;
         if let Some(scalar) = self.scalar_fallback {
-            let ddids = ddids.expect("spectrum reads project DATA_DESC_ID");
+            let ddids = ddids.ok_or_else(|| FlaggingError::MutateFlags {
+                path: path.to_string(),
+                reason: format!("spectrum read of {} requires DATA_DESC_ID", self.name),
+            })?;
+            if ddids.len() != cells.len() {
+                return Err(FlaggingError::MutateFlags {
+                    path: path.to_string(),
+                    reason: format!(
+                        "DATA_DESC_ID count {} does not match {} cell count {}",
+                        ddids.len(),
+                        self.name,
+                        cells.len()
+                    ),
+                });
+            }
             // Decide fallback independently in each spectral window, and do
             // so within the admitted block. Retain defined later cells.
             let mut needs_scalar = Vec::with_capacity(cells.len());
@@ -356,7 +373,8 @@ impl ClipOperand<'_> {
         if let Some(weights) = self
             .fallback
             .as_ref()
-            .and_then(|cells| cells[slot].as_ref())
+            .and_then(|cells| cells.get(slot))
+            .and_then(Option::as_ref)
         {
             return broadcast_weights(
                 Some(weights),
@@ -514,6 +532,16 @@ pub(super) fn subtract_model(
     row: usize,
     path: &str,
 ) -> Result<ArrayValue, FlaggingError> {
+    if data.shape() != model.shape() {
+        return Err(FlaggingError::MutateFlags {
+            path: path.to_string(),
+            reason: format!(
+                "Residual row {row} operand shapes differ: {:?} vs {:?}",
+                data.shape(),
+                model.shape()
+            ),
+        });
+    }
     let residual = match (data, model) {
         (ArrayValue::Complex32(data), ArrayValue::Complex32(model)) => {
             ArrayValue::Complex32(data - model)
@@ -550,7 +578,13 @@ fn broadcast_weights(
     column: &str,
     path: &str,
 ) -> Result<ArrayValue, FlaggingError> {
-    let expected = &shape[..1];
+    let &[corr_count, _] = shape else {
+        return Err(FlaggingError::MutateFlags {
+            path: path.to_string(),
+            reason: format!("FLAG row {row} must be rank-2 for {column} broadcast"),
+        });
+    };
+    let expected = [corr_count];
     match cell {
         Some(ArrayValue::Float32(weights)) if weights.shape() == expected => Ok(
             ArrayValue::Float32(ArrayD::from_shape_fn(IxDyn(shape), |index| {
@@ -566,5 +600,30 @@ fn broadcast_weights(
             path: path.to_string(),
             reason: format!("{column} row {row} must hold one value per correlation"),
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::array;
+
+    #[test]
+    fn subtract_model_rejects_mismatched_shapes() {
+        let data = ArrayValue::Complex32(array![[Complex32::new(1.0, 0.0)]].into_dyn());
+        let model = ArrayValue::Complex32(
+            array![[Complex32::new(1.0, 0.0), Complex32::new(2.0, 0.0)]].into_dyn(),
+        );
+        let err = subtract_model(&data, &model, 7, "test.ms").unwrap_err();
+        assert!(err.to_string().contains("operand shapes differ"));
+    }
+
+    #[test]
+    fn broadcast_weights_rejects_non_rank2_flag_shape() {
+        let weights = ArrayValue::Float32(array![1.0_f32, 2.0].into_dyn());
+        assert!(broadcast_weights(Some(&weights), &[], 0, "WEIGHT", "test.ms").is_err());
+        assert!(broadcast_weights(Some(&weights), &[2], 0, "WEIGHT", "test.ms").is_err());
+        let ok = broadcast_weights(Some(&weights), &[2, 3], 0, "WEIGHT", "test.ms").unwrap();
+        assert_eq!(ok.shape(), &[2, 3]);
     }
 }

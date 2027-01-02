@@ -72,6 +72,7 @@ pub(super) fn observe(
         created(&ms)?
     };
     run.observed_time_range_s = observation.time_range_s;
+    run.observed_reference_mjd = Some(observation.reference_mjd);
     for loss in observation.losses {
         let warning = format!("MSv4: {loss}");
         tracing::warn!("{warning}");
@@ -85,6 +86,7 @@ pub(super) fn observe(
 struct RenderedObservation {
     losses: Vec<Loss>,
     time_range_s: Option<[f64; 2]>,
+    reference_mjd: f64,
 }
 
 fn render(
@@ -103,11 +105,14 @@ fn render(
     }
     let band = band_name(qa::value_in(&model.specrefval, "GHz")?);
     let schedule = schedule(run, pointings, calibrator.is_some())?;
-    if run.parameters.outformat == SimulatorFormat::Msv2 {
-        make_way(path)?;
-    }
+    let frame: FrequencyRef = run.parameters.outframe.parse().map_err(|_| {
+        SimobserveError::raised(format!(
+            "Unknown frequency frame outframe='{}'",
+            run.parameters.outframe
+        ))
+    })?;
     let mut sm = open_session(run, path);
-    set_up(run, &mut sm, sky, array, &band)?;
+    set_up(run, &mut sm, sky, array, &band, frame)?;
     let integration_s = qa::value_in(&qa::read(&pointings.integration)?, "s")?;
     sm.set_times(integration_s, true, schedule.reference.clone())?;
     set_fields(run, &mut sm, pointings, calibrator)?;
@@ -120,7 +125,7 @@ fn render(
     sm.set_data(&[], &fields, "")?;
     set_prediction(run, &mut sm, sky, array, pointings.pointings.len())?;
     tracing::info!("done setting up observations (blank visibilities)");
-    predict(run, &mut sm, sky, calibrator)?;
+    predict(run, &mut sm, sky, calibrator, frame)?;
     sm.set_output_reference_frequency(qa::value_in(&model.specrefval, "Hz")?);
     // CASA's elevation panel uses the declared OBSERVATION rows, which can
     // end before the final integration when a calibrator brackets the run.
@@ -129,9 +134,13 @@ fn render(
         .iter()
         .map(|observation| observation.time_range_s)
         .reduce(|[first, last], [start, end]| [first.min(start), last.max(end)]);
+    if run.parameters.outformat == SimulatorFormat::Msv2 {
+        make_way(path)?;
+    }
     Ok(RenderedObservation {
         losses: sm.close_with_report()?,
         time_range_s,
+        reference_mjd: schedule.reference.value().as_mjd(),
     })
 }
 
@@ -179,6 +188,7 @@ fn set_up(
     sky: &Sky,
     array: &Array,
     band: &str,
+    frame: FrequencyRef,
 ) -> Result<(), SimobserveError> {
     let parameters = run.parameters;
     let model = &sky.model;
@@ -233,12 +243,6 @@ fn set_up(
         &qa::mul(&model.width, &qa::number(model.specrefpix))?,
     )?;
     let width_hz = written_hz(&model.width)?;
-    let frame: FrequencyRef = parameters.outframe.parse().map_err(|_| {
-        SimobserveError::raised(format!(
-            "Unknown frequency frame outframe='{}'",
-            parameters.outframe
-        ))
-    })?;
     sm.set_spectral_window(&SpectralWindowSpec {
         name: band.to_string(),
         start_frequency_hz: written_hz(&start)?,
@@ -395,6 +399,7 @@ fn set_prediction(
         sm.set_options(&PredictionOptions {
             ftmachine: "sd".to_string(),
             grid_function: "pb".to_string(),
+            location_itrf_m: array.config.observatory.as_itrf(),
             ..PredictionOptions::default()
         })?;
     }
@@ -408,6 +413,7 @@ fn predict(
     sm: &mut Simulator,
     sky: &Sky,
     calibrator: Option<&Calibrator>,
+    frame: FrequencyRef,
 ) -> Result<(), SimobserveError> {
     let mut lists: Vec<PathBuf> = Vec::new();
     if !run.parameters.complist.is_empty() {
@@ -418,11 +424,6 @@ fn predict(
     // predict=False and publishes an unpredicted MS. Report the same cause
     // before close writes DATA. REST image prediction remains supported.
     if run.uvmode {
-        let frame = run
-            .parameters
-            .outframe
-            .parse::<FrequencyRef>()
-            .map_err(|error| SimobserveError::raised(error.to_string()))?;
         if frame == FrequencyRef::Undefined {
             return Err(SimobserveError::raised(
                 "Transformations to/from frame \"Undefined\" are not possible.",

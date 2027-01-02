@@ -83,6 +83,9 @@ fn parallel_hand_weights(reader: &VisibilityRead<'_>) -> MsResult<ArrayValue> {
     let ArrayValue::Float32(weights) = reader.raw_vector_cells("WEIGHT")? else {
         return Err(input("WEIGHT must contain Float values"));
     };
+    if reader.rows.is_empty() && weights.is_empty() {
+        return Ok(ArrayValue::from_f32_vec(Vec::new()));
+    }
     let weights = weights
         .into_dimensionality::<Ix2>()
         .map_err(|_| input("WEIGHT must contain a correlation vector per row"))?;
@@ -95,4 +98,38 @@ fn parallel_hand_weights(reader: &VisibilityRead<'_>) -> MsResult<ArrayValue> {
         .map(|row| (row[0] + row[count - 1]) / 2.0)
         .collect();
     Ok(ArrayValue::from_f32_vec(values))
+}
+
+#[cfg(test)]
+mod tests {
+    use casa_core::PrimitiveType;
+    use casa_tables::{ColumnSchema, TableSchema};
+
+    use super::*;
+
+    #[test]
+    fn parallel_hand_weights_returns_empty_vector_for_empty_selection() {
+        let schema = TableSchema::new(vec![ColumnSchema::array_fixed(
+            "WEIGHT",
+            PrimitiveType::Float32,
+            vec![2],
+        )])
+        .unwrap();
+        let table = Table::with_schema_memory(schema);
+        let names = BTreeSet::from(["weight".to_owned()]);
+        let reader = VisibilityRead::new(
+            &table,
+            &[],
+            None,
+            &[],
+            None,
+            &names,
+            VisibilityReadOptions::default(),
+        )
+        .unwrap();
+        let ArrayValue::Float32(weights) = parallel_hand_weights(&reader).unwrap() else {
+            panic!("expected Float32");
+        };
+        assert_eq!(weights.shape(), &[0]);
+    }
 }

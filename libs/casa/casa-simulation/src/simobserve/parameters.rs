@@ -125,7 +125,7 @@ impl SimobserveParameters {
                 "MSv4 simobserve creates observations with obsmode='int' or 'sd' or adds Tsys noise to an existing interferometric observation (#1055)",
             );
         }
-        if !continuing_thermal_noise && self.leakage > 0.0 {
+        if !continuing_thermal_noise && (!self.leakage.is_finite() || self.leakage > 0.0) {
             return Some("MSv4 simobserve creation requires leakage=0 (#1055)");
         }
         let fresh_tsys_noise = tsys_noise
@@ -189,6 +189,26 @@ impl Default for SimobserveParameters {
             verbose: false,
             overwrite: true,
             outformat: SimulatorFormat::Msv2,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_format_refusal_rejects_non_finite_leakage_for_msv4() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let parameters = SimobserveParameters {
+                outformat: SimulatorFormat::Msv4,
+                leakage: bad,
+                ..SimobserveParameters::default()
+            };
+            assert!(
+                parameters.output_format_refusal().is_some(),
+                "expected refusal for leakage={bad}"
+            );
         }
     }
 }

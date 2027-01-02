@@ -45,7 +45,11 @@ impl<'a> RowAverage<'a> {
                 "visibility averaging requires correlation, channel and row axes",
             ));
         };
-        if correlations == 0 || channels == 0 || weights.shape() != [correlations, rows] {
+        if correlations == 0
+            || channels == 0
+            || weights.shape() != [correlations, rows]
+            || grid.is_some_and(|grid| grid.row_count() != rows)
+        {
             return Err(input("WEIGHT does not match the visibility averaging axes"));
         }
         let shape = [correlations, channels, groups];
@@ -110,7 +114,13 @@ impl<'a> RowAverage<'a> {
         let means = sums
             .into_iter()
             .zip(&self.total_weight)
-            .map(|(sum, &weight)| narrow(if weight > 0.0 { sum / weight } else { sum }))
+            .map(|(sum, &weight)| {
+                narrow(if weight > 0.0 {
+                    sum / weight
+                } else {
+                    Sum::default()
+                })
+            })
             .collect();
         let shape = if self.grid.is_some() {
             self.result_flags.shape()
@@ -132,7 +142,7 @@ impl<'a> RowAverage<'a> {
         Input: Copy,
         Sum: AddAssign + Mul<f64, Output = Sum>,
     {
-        let plane = correlations * self.flags.shape()[1];
+        let plane = element_count(&self.flags.shape()[..2])?;
         let flags = memory_order(&self.flags)?;
         let weights = memory_order(&self.weights)?;
         let result_flags = self
@@ -230,17 +240,23 @@ fn sum_row_values(
     if values.is_empty() {
         return Ok(ArrayValue::Float32(values));
     }
-    let &[correlations, _] = values.shape() else {
+    let &[correlations, rows] = values.shape() else {
         return Err(input("WEIGHT and SIGMA require correlation and row axes"));
     };
+    if grid.is_some_and(|grid| grid.row_count() != rows) {
+        return Err(input(
+            "WEIGHT or SIGMA row count does not match baseline grid",
+        ));
+    }
     let mut shape = vec![correlations];
     if let Some(grid) = grid {
         shape.push(grid.baseline_count());
     }
-    let mut squares = filled(element_count(&shape)?, 0.0)?;
+    let mut totals = filled(element_count(&shape)?, 0.0_f64)?;
     let samples = memory_order(&values)?;
     let mut add_row = |dest: usize, row: &[f32]| {
-        for (sum, &value) in squares[dest..dest + correlations].iter_mut().zip(row) {
+        for (sum, &value) in totals[dest..dest + correlations].iter_mut().zip(row) {
+            let value = f64::from(value);
             *sum += if sigma { value * value } else { value };
         }
     };
@@ -257,12 +273,11 @@ fn sum_row_values(
             add_row(0, row);
         }
     }
-    if sigma {
-        for value in &mut squares {
-            *value = value.sqrt();
-        }
-    }
-    Ok(ArrayValue::Float32(shaped(&shape, squares)?))
+    let reduced = totals
+        .into_iter()
+        .map(|value| if sigma { value.sqrt() } else { value } as f32)
+        .collect();
+    Ok(ArrayValue::Float32(shaped(&shape, reduced)?))
 }
 
 pub(super) fn row_flag_sums(flags: &ArrayD<bool>, empty: bool) -> MsResult<ArrayD<i64>> {
@@ -271,8 +286,8 @@ pub(super) fn row_flag_sums(flags: &ArrayD<bool>, empty: bool) -> MsResult<Array
         _ if empty => ([0, 0], 0),
         _ => return Err(input("FLAG column has no row axis")),
     };
-    let samples = shape.iter().product();
-    let mut sums = vec![0_i64; samples];
+    let samples = element_count(&shape)?;
+    let mut sums = filled(samples, 0_i64)?;
     let memory = flags
         .as_slice_memory_order()
         .ok_or_else(|| input("FLAG block is not contiguous"))?;
@@ -288,4 +303,83 @@ fn memory_order<Value>(array: &ArrayD<Value>) -> MsResult<&[Value]> {
     array
         .as_slice_memory_order()
         .ok_or_else(|| input("visibility averaging requires contiguous arrays"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use casa_tables::RequiredScalarColumnValues;
+
+    use super::*;
+
+    fn two_row_grid() -> BaselineGrid {
+        let mut columns = HashMap::new();
+        columns.insert(
+            "TIME".to_owned(),
+            RequiredScalarColumnValues::Float64(vec![100.0, 110.0]),
+        );
+        columns.insert(
+            "ANTENNA1".to_owned(),
+            RequiredScalarColumnValues::Int32(vec![0, 0]),
+        );
+        columns.insert(
+            "ANTENNA2".to_owned(),
+            RequiredScalarColumnValues::Int32(vec![1, 1]),
+        );
+        BaselineGrid::new(&columns, None, 0).expect("valid 2-row grid")
+    }
+
+    #[test]
+    fn rejects_grid_row_count_mismatch_without_panicking() {
+        let grid = two_row_grid();
+        let flags = ArrayValue::Bool(shaped(&[2, 1, 1], vec![false, false]).unwrap());
+        let weights = ArrayValue::Float32(shaped(&[2, 1], vec![1.0, 1.0]).unwrap());
+        assert!(RowAverage::new(flags, weights.clone(), Some(&grid)).is_err());
+        assert!(sigma(weights.clone(), Some(&grid)).is_err());
+        assert!(sum_weights(weights, Some(&grid)).is_err());
+    }
+
+    #[test]
+    fn sigma_rss_avoids_f32_square_overflow() {
+        let large = 2.0e19_f32;
+        assert!(
+            (large * large).is_infinite(),
+            "test precondition: f32 square overflows"
+        );
+        let values = ArrayValue::Float32(shaped(&[1, 2], vec![large, large]).unwrap());
+        let ArrayValue::Float32(reduced) = sigma(values, None).unwrap() else {
+            panic!("expected Float32");
+        };
+        let expected = (f64::from(large) * 2.0_f64.sqrt()) as f32;
+        assert!(reduced[[0]].is_finite());
+        assert!((reduced[[0]] - expected).abs() / expected < 1e-6);
+    }
+
+    #[test]
+    fn nonpositive_total_weight_returns_zero_not_nan_or_unnormalized_sum() {
+        let flags = ArrayValue::Bool(shaped(&[1, 1, 2], vec![false, false]).unwrap());
+        let zero_weights = ArrayValue::Float32(shaped(&[1, 2], vec![0.0, 0.0]).unwrap());
+        let mut avg = RowAverage::new(flags.clone(), zero_weights, None).unwrap();
+        let inf_data = ArrayValue::Complex32(
+            shaped(
+                &[1, 1, 2],
+                vec![Complex32::new(f32::INFINITY, 0.0), Complex32::new(1.0, 2.0)],
+            )
+            .unwrap(),
+        );
+        let ArrayValue::Complex32(out) = avg.reduce(&inf_data).unwrap() else {
+            panic!("expected Complex32");
+        };
+        assert_eq!(out[[0, 0]], Complex32::ZERO);
+
+        let neg_weights = ArrayValue::Float32(shaped(&[1, 2], vec![-2.0, -2.0]).unwrap());
+        let mut neg_avg = RowAverage::new(flags, neg_weights, None).unwrap();
+        let data =
+            ArrayValue::Complex32(shaped(&[1, 1, 2], vec![Complex32::new(5.0, 2.0); 2]).unwrap());
+        let ArrayValue::Complex32(neg_out) = neg_avg.reduce(&data).unwrap() else {
+            panic!("expected Complex32");
+        };
+        assert_eq!(neg_out[[0, 0]], Complex32::ZERO);
+    }
 }

@@ -18,6 +18,9 @@ pub(super) struct FitOptions {
 
 pub(super) fn estimate(pixels: &Pixels, points: &[usize]) -> Parameters {
     let mut parameters: Parameters = [0.; 9];
+    if points.is_empty() {
+        return parameters;
+    }
     let rank = pixels.rank();
     let mut total = 0.;
     let mut first = [0.; 3];
@@ -29,7 +32,7 @@ pub(super) fn estimate(pixels: &Pixels, points: &[usize]) -> Parameters {
             *sum += value * pixels.coordinate(pixels.samples[point].index, axis) as f64;
         }
     }
-    if total == 0. {
+    if !total.is_finite() || total <= 0. {
         let point = pixels.position(points[0]);
         for axis in 0..rank {
             parameters[1 + axis] = point[axis] as f64;
@@ -62,20 +65,20 @@ pub(super) fn estimate(pixels: &Pixels, points: &[usize]) -> Parameters {
     let angle = 0.5 * (2. * xy / (xx - yy)).atan();
     let angle = if angle.is_nan() { 0. } else { angle };
     if rank == 2 {
-        let width = (2.84 * yy.sqrt()).max(1.);
+        let width = (2.84 * yy.max(0.).sqrt()).max(1.);
         let ratio = (xx / yy).sqrt();
         parameters[3] = width;
-        parameters[4] = if ratio.is_nan() {
-            width.recip()
-        } else {
+        parameters[4] = if ratio.is_finite() && ratio > 0. {
             ratio.max(width.recip())
+        } else {
+            ((2.84 * xx.max(0.).sqrt()).max(1.) / width).max(width.recip())
         };
         parameters[5] = angle;
     } else {
         let zz = covariance[2][2];
-        parameters[4] = (2.84 * xx.sqrt()).max(1.);
-        parameters[5] = (2.84 * yy.sqrt()).max(1.);
-        parameters[6] = (2.84 * zz.sqrt()).max(1.);
+        parameters[4] = (2.84 * xx.max(0.).sqrt()).max(1.);
+        parameters[5] = (2.84 * yy.max(0.).sqrt()).max(1.);
+        parameters[6] = (2.84 * zz.max(0.).sqrt()).max(1.);
         parameters[7] = angle;
         let phi = -0.5
             * (2. * covariance[0][2] / ((xx - zz) * angle.cos() + (yy - zz) * angle.sin())).atan();
@@ -165,7 +168,7 @@ fn width_at_peak(
                 .map(|m| m.as_slice_memory_order().expect("contiguous mask"));
             for step in 0..length {
                 let index = if forward { step } else { length - 1 - step };
-                let value = if valid.is_none_or(|mask| mask[index]) {
+                let value = if valid.is_none_or(|mask| mask[index]) && values[index].is_finite() {
                     values[index]
                 } else {
                     0.
@@ -307,7 +310,11 @@ fn moment_seed(samples: impl Iterator<Item = Observation>, scale: f64) -> Option
     let angle = 0.5 * (2. * xy).atan2(yy - xx);
     let height = signed_sum.signum() * FACTOR * sum / (PI * major * minor);
     let major = 0.95 * major;
-    Some([height, x, y, major, minor / major, -angle, 0., 0., 0.])
+    let ratio = minor / major;
+    if !height.is_finite() || !ratio.is_finite() || major <= 0. || ratio <= 0. {
+        return None;
+    }
+    Some([height, x, y, major, ratio, -angle, 0., 0., 0.])
 }
 
 pub(in crate::analysis::imsubimage) fn fit_window(
@@ -315,10 +322,13 @@ pub(in crate::analysis::imsubimage) fn fit_window(
     peak: f64,
 ) -> WindowFit {
     let mut samples: Vec<_> = pixels.into_iter().map(sky_observation).collect();
-    if samples.len() < 6 || samples.iter().any(|row| !row.value.is_finite()) {
+    if samples.len() < 6 || !peak.is_finite() || samples.iter().any(|row| !row.value.is_finite()) {
         return WindowFit::Point;
     }
     let scale = samples.iter().map(|row| row.value.abs()).fold(0., f64::max);
+    if scale <= 0. || !scale.is_finite() {
+        return WindowFit::Point;
+    }
     let Some(mut seed) = moment_seed(samples.iter().copied(), scale) else {
         return WindowFit::Point;
     };
@@ -341,6 +351,17 @@ pub(in crate::analysis::imsubimage) fn fit_sky(
     provided: Option<(&[Parameters], &[[bool; 6]])>,
     zero_level: Option<(f64, bool)>,
 ) -> Option<SkyFit> {
+    if zero_level.is_some_and(|(value, _)| !value.is_finite()) {
+        return None;
+    }
+    if let Some((seeds, fixed)) = provided
+        && (seeds.len() != fixed.len()
+            || seeds
+                .iter()
+                .any(|p| !p[..6].iter().all(|v| v.is_finite()) || p[3] <= 0. || p[4] <= 0.))
+    {
+        return None;
+    }
     let unscaled = pixels.map(sky_observation);
     let mut selected = 0;
     let mut extremum: Option<Observation> = None;
@@ -364,6 +385,9 @@ pub(in crate::analysis::imsubimage) fn fit_sky(
         .abs()
         .max(zero_level.map_or(0., |(offset, _)| offset.abs()));
     let scale = if scale > 0. { scale } else { 1. };
+    if !scale.is_finite() {
+        return None;
+    }
     let (mut gaussians, fixed) = provided.map_or_else(
         || {
             (
@@ -477,6 +501,15 @@ struct Model {
 }
 
 impl Model {
+    fn is_valid(&self, rank: usize) -> bool {
+        let widths = if rank == 2 { 3..5 } else { 4..7 };
+        self.offset.is_finite()
+            && self.gaussians.iter().all(|p| {
+                p[..rank * 3].iter().all(|v| v.is_finite())
+                    && p[widths.clone()].iter().all(|&width| width > 0.)
+            })
+    }
+
     fn value(&self, rank: usize, position: [f64; 3]) -> f64 {
         self.gaussians
             .iter()
@@ -493,13 +526,11 @@ impl Model {
         slope: &mut [f64],
     ) -> f64 {
         let mut total = self.offset;
-        let mut comp_vals = [0.0_f64; 16];
         let mut comp_grads = [[0.0_f64; 9]; 16];
         let count = self.gaussians.len();
-        if count <= comp_vals.len() {
+        if count <= comp_grads.len() {
             for (i, p) in self.gaussians.iter().enumerate() {
                 let (v, g) = gaussian_with_grad(p, rank, position);
-                comp_vals[i] = v;
                 comp_grads[i] = g;
                 total += v;
             }
@@ -526,13 +557,6 @@ impl Model {
         total
     }
 
-    fn slope(&self, rank: usize, position: [f64; 3], parameter: Parameter) -> f64 {
-        let Parameter::Gaussian(i, j) = parameter else {
-            return 1.;
-        };
-        gaussian_with_grad(&self.gaussians[i], rank, position).1[j]
-    }
-
     fn adjust(&mut self, changes: impl IntoIterator<Item = (Parameter, f64)>) {
         for (parameter, delta) in changes {
             match parameter {
@@ -553,6 +577,9 @@ struct Solver<I> {
 
 impl<I: Iterator<Item = Observation> + Clone> Solver<I> {
     fn optimize(&self, seeds: Model, options: &FitOptions) -> Option<Model> {
+        if self.observation_count == 0 {
+            return None;
+        }
         let mut best = None;
         let mut best_cost = f64::INFINITY;
         let precision = f64::EPSILON * self.observation_count as f64;
@@ -563,7 +590,7 @@ impl<I: Iterator<Item = Observation> + Clone> Solver<I> {
         };
         for attempt in 0..=retries {
             let mut model = seeds.clone();
-            if attempt > 0 {
+            if attempt > 0 && !model.gaussians.is_empty() {
                 let count = model.gaussians.len();
                 let component = (attempt - 1) % count;
                 let factor = [0.8, 1.25, 0.55, 1.55][((attempt - 1) / count) % 4];
@@ -580,9 +607,10 @@ impl<I: Iterator<Item = Observation> + Clone> Solver<I> {
                 best_cost = score;
                 best = Some(model);
             }
-            if self.scale * (best_cost / self.observation_count as f64).sqrt()
-                <= options.maximum_rms
-                || best_cost <= precision
+            if best.is_some()
+                && (self.scale * (best_cost / self.observation_count as f64).sqrt()
+                    <= options.maximum_rms
+                    || best_cost <= precision)
             {
                 break;
             }
@@ -603,15 +631,20 @@ impl<I: Iterator<Item = Observation> + Clone> Solver<I> {
         options: &FitOptions,
         precision: f64,
     ) -> Option<(Model, f64)> {
+        if self.observation_count == 0 || !model.is_valid(self.rank) {
+            return None;
+        }
         let mut score = self.cost(&model);
+        if !score.is_finite() {
+            return None;
+        }
         if self.variables.is_empty() {
-            return score.is_finite().then_some((model, score));
+            return Some((model, score));
         }
         let mut converged = score <= precision;
         let mut damping = 1.0;
         let mut candidate = model.clone();
         let criterion = (options.criterion * 0.1).powi(2);
-        let widths = if self.rank == 2 { 3..5 } else { 4..7 };
         let step_tol = options.criterion * 1e-2;
         let step_small = |current: &Model, step: &[f64]| -> bool {
             self.variables.iter().zip(step).all(|(&param, &delta)| {
@@ -637,16 +670,16 @@ impl<I: Iterator<Item = Observation> + Clone> Solver<I> {
                 damping,
                 linearize,
             ) else {
-                break;
+                damping *= 10.;
+                if damping > 1e12 {
+                    break;
+                }
+                continue;
             };
             let step_ok = step_small(&model, &step);
             candidate.clone_from(&model);
             candidate.adjust(self.variables.iter().copied().zip(step));
-            if candidate
-                .gaussians
-                .iter()
-                .any(|p| p[widths.clone()].iter().any(|&width| width <= 0.))
-            {
+            if !candidate.is_valid(self.rank) {
                 damping *= 10.;
                 if damping > 1e12 {
                     break;
@@ -654,13 +687,17 @@ impl<I: Iterator<Item = Observation> + Clone> Solver<I> {
                 continue;
             }
             let cost = self.cost(&candidate);
-            if cost < score {
+            if cost.is_finite() && cost < score {
                 model.clone_from(&candidate);
                 converged = cost <= precision
                     || ((score - cost <= criterion * score) && damping <= 1.0 && step_ok);
                 score = cost;
-                damping *= 0.1;
-            } else if damping < 1.0 && (score - cost).abs() <= criterion * score && step_ok {
+                damping = (damping * 0.1).max(1e-15);
+            } else if cost.is_finite()
+                && damping < 1.0
+                && (score - cost).abs() <= criterion * score
+                && step_ok
+            {
                 converged = true;
             } else {
                 damping *= 10.;
@@ -683,15 +720,15 @@ impl<I: Iterator<Item = Observation> + Clone> Solver<I> {
                     polish_damp,
                     linearize,
                 ) else {
-                    break;
+                    polish_damp *= 10.;
+                    if polish_damp > 1e-3 {
+                        break;
+                    }
+                    continue;
                 };
                 candidate.clone_from(&model);
                 candidate.adjust(self.variables.iter().copied().zip(step));
-                if candidate
-                    .gaussians
-                    .iter()
-                    .any(|p| p[widths.clone()].iter().any(|&width| width <= 0.))
-                {
+                if !candidate.is_valid(self.rank) {
                     polish_damp *= 10.;
                     if polish_damp > 1e-3 {
                         break;
@@ -699,7 +736,7 @@ impl<I: Iterator<Item = Observation> + Clone> Solver<I> {
                     continue;
                 }
                 let cost = self.cost(&candidate);
-                if cost <= score + precision {
+                if cost.is_finite() && cost < score {
                     model.clone_from(&candidate);
                     score = cost;
                     polish_damp = (polish_damp * 0.1).max(1e-15);
@@ -711,7 +748,7 @@ impl<I: Iterator<Item = Observation> + Clone> Solver<I> {
                 }
             }
         }
-        converged.then_some((model, score))
+        (converged && model.is_valid(self.rank) && score.is_finite()).then_some((model, score))
     }
 
     fn offset_error(&self, model: &Model) -> f64 {
@@ -722,29 +759,33 @@ impl<I: Iterator<Item = Observation> + Clone> Solver<I> {
         }
         // The offset column is one for every row. Remove its projection onto
         // the fitted Gaussian columns to obtain the Schur complement of the
-        // normal matrix without constructing a separate dense inverse.
+        // normal matrix: n - (Jᵀ1)ᵀ (JᵀJ)⁻¹ (Jᵀ1).
         let mut precision = self.observation_count as f64;
         if count > 0 {
-            let linearize = |row: Observation, slope: &mut [f64]| {
-                for (entry, &parameter) in slope.iter_mut().zip(&self.variables) {
-                    *entry = model.slope(self.rank, row.position, parameter);
-                }
+            let gaussian_vars = &self.variables[..count];
+            let linearize = |row: Observation, slope: &mut [f64]| -> f64 {
+                let _ = model.value_and_slopes(self.rank, row.position, gaussian_vars, slope);
+                1.
             };
-            if let Some(projection) =
-                damped_step(self.observations.clone(), count, 0., linearize, |_| 1.)
-            {
-                for row in self.observations.clone() {
-                    precision -= projection
-                        .iter()
-                        .zip(&self.variables)
-                        .map(|(&weight, &parameter)| {
-                            weight * model.slope(self.rank, row.position, parameter)
-                        })
-                        .sum::<f64>();
-                }
-            }
+            let Some((projection, rhs)) =
+                damped_step_fused_with_rhs(self.observations.clone(), count, 0., linearize)
+            else {
+                return f64::NAN;
+            };
+            precision -= rhs
+                .iter()
+                .zip(&projection)
+                .map(|(&right, &weight)| right * weight)
+                .sum::<f64>();
         }
-        (self.cost(model) / degrees / precision).sqrt()
+        if !precision.is_finite() || precision <= 0. {
+            return f64::NAN;
+        }
+        let cost = self.cost(model);
+        if !cost.is_finite() {
+            return f64::NAN;
+        }
+        (cost / degrees / precision).sqrt()
     }
 }
 
@@ -776,6 +817,7 @@ pub(in crate::analysis::imsubimage) fn evaluate_sky(
     gaussian(parameters, 2, [position[0], position[1], 0.])
 }
 
+#[cfg(test)]
 fn damped_step(
     observations: impl Iterator<Item = Observation> + Clone,
     size: usize,
@@ -795,6 +837,15 @@ fn damped_step_fused(
     damping: f64,
     linearize: impl Fn(Observation, &mut [f64]) -> f64,
 ) -> Option<Vec<f64>> {
+    damped_step_fused_with_rhs(observations, size, damping, linearize).map(|(solution, _)| solution)
+}
+
+fn damped_step_fused_with_rhs(
+    observations: impl Iterator<Item = Observation> + Clone,
+    size: usize,
+    damping: f64,
+    linearize: impl Fn(Observation, &mut [f64]) -> f64,
+) -> Option<(Vec<f64>, Vec<f64>)> {
     const DENSE_LIMIT: usize = 512;
     let mut rhs = vec![0.; size];
     let mut slope = vec![0.; size];
@@ -820,17 +871,37 @@ fn damped_step_fused(
         .map(|&entry| entry * damping + 1e-18)
         .collect::<Vec<_>>();
     if let Some(mut gram) = gram {
+        let mut scale = vec![0.; size];
         for i in 0..size {
-            gram[i * size + i] = diagonal[i] + regularization[i];
+            let diag = diagonal[i] + regularization[i];
+            if !diag.is_finite() || diag <= 0. {
+                return None;
+            }
+            scale[i] = diag.sqrt();
+        }
+        let mut scaled_rhs = vec![0.; size];
+        for i in 0..size {
+            scaled_rhs[i] = rhs[i] / scale[i];
+            gram[i * size + i] = 1.0;
             for j in i + 1..size {
-                gram[j * size + i] = gram[i * size + j];
+                let value = gram[i * size + j] / (scale[i] * scale[j]);
+                gram[i * size + j] = value;
+                gram[j * size + i] = value;
             }
         }
-        return solve_symmetric_positive_definite(&gram, &rhs);
+        let mut solution = solve_symmetric_positive_definite(&gram, &scaled_rhs)?;
+        for (entry, &s) in solution.iter_mut().zip(&scale) {
+            *entry /= s;
+            if !entry.is_finite() {
+                return None;
+            }
+        }
+        return Some((solution, rhs));
     }
 
     // Apply the full JᵀJ across all components, streaming the Jacobian rows
     // to keep solver storage linear for crowded islands.
+    let initial_rhs = rhs.clone();
     let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
     for (entry, extra) in diagonal.iter_mut().zip(&regularization) {
         *entry += extra;
@@ -841,6 +912,9 @@ fn damped_step_fused(
         .map(|(r, d)| r / d)
         .collect::<Vec<_>>();
     let mut rho = dot(&rhs, &direction);
+    if !rho.is_finite() {
+        return None;
+    }
     let tolerance = rho * 1e-16;
     let mut solution = vec![0.; size];
     let mut product = vec![0.; size];
@@ -866,13 +940,19 @@ fn damped_step_fused(
             solution[i] += step * direction[i];
             rhs[i] -= step * product[i];
         }
-        let next = rhs.iter().zip(&diagonal).map(|(r, d)| r * r / d).sum();
+        let next: f64 = rhs.iter().zip(&diagonal).map(|(r, d)| r * r / d).sum();
+        if !next.is_finite() {
+            return None;
+        }
         for i in 0..size {
             direction[i] = rhs[i] / diagonal[i] + (next / rho) * direction[i];
         }
         rho = next;
     }
-    Some(solution)
+    solution
+        .iter()
+        .all(|v| v.is_finite())
+        .then_some((solution, initial_rhs))
 }
 
 fn gaussian(p: &Parameters, rank: usize, position: [f64; 3]) -> f64 {
@@ -908,6 +988,9 @@ fn gaussian_with_grad(p: &Parameters, rank: usize, position: [f64; 3]) -> (f64, 
         let short = (cos * x + sin * y) * inv_minor;
         let shape = long * long + short * short;
         let exp_term = (-4. * LN_2 * shape).exp();
+        if exp_term == 0.0 {
+            return (0.0, grad);
+        }
         let val = p[0] * exp_term;
         let k = 8. * LN_2 * val;
         grad[0] = exp_term;
@@ -932,6 +1015,9 @@ fn gaussian_with_grad(p: &Parameters, rank: usize, position: [f64; 3]) -> (f64, 
         let third = c * inv6;
         let shape = first * first + second * second + third * third;
         let exp_term = (-4. * LN_2 * shape).exp();
+        if exp_term == 0.0 {
+            return (0.0, grad);
+        }
         let val = p[0] * exp_term;
         let k = 8. * LN_2 * val;
         grad[0] = exp_term;
@@ -1047,5 +1133,99 @@ mod tests {
         assert!((fit.gaussians[1][1] - 44.0).abs() < 1e-3);
         assert!((fit.gaussians[1][2] - 32.0).abs() < 1e-3);
         assert!((fit.gaussians[0][0] - 1.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn gaussian_with_grad_overflowing_shape_is_zero_not_nan() {
+        let p2: Parameters = [3.0, 0.0, 0.0, 1.0, 0.5, 0.3, 0., 0., 0.];
+        let (v2, g2) = gaussian_with_grad(&p2, 2, [1e200, 0.0, 0.0]);
+        assert_eq!(v2, 0.0);
+        assert!(g2.iter().all(|&x| x == 0.0));
+
+        let p3: Parameters = [3.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.3, 0.4];
+        let (v3, g3) = gaussian_with_grad(&p3, 3, [1e200, 0.0, 0.0]);
+        assert_eq!(v3, 0.0);
+        assert!(g3.iter().all(|&x| x == 0.0));
+    }
+
+    #[test]
+    fn fit_sky_guards_non_finite_offset_and_bad_seeds_and_computes_exact_offset_error() {
+        let nx = 25;
+        let ny = 25;
+        let truth: Parameters = [5.0, 12.0, 12.0, 6.0, 0.7, 0.4, 0., 0., 0.];
+        let mut pixels = Vec::with_capacity(nx * ny);
+        for y in 0..ny {
+            for x in 0..nx {
+                let noise = 0.05 * (((x * 17 + y * 31) % 13) as f64 - 6.0) / 6.0;
+                let v = super::gaussian(&truth, 2, [x as f64, y as f64, 0.]) + 0.5 + noise;
+                pixels.push(([x as f64, y as f64], v as f32));
+            }
+        }
+        assert!(
+            super::fit_sky(
+                pixels.iter().copied(),
+                [nx, ny],
+                None,
+                Some((f64::NAN, false))
+            )
+            .is_none()
+        );
+        assert!(
+            super::fit_sky(
+                pixels.iter().copied(),
+                [nx, ny],
+                None,
+                Some((f64::INFINITY, false))
+            )
+            .is_none()
+        );
+        let bad_seed = [[5.0, 12.0, 12.0, 0.0, 0.7, 0.4, 0., 0., 0.]];
+        assert!(
+            super::fit_sky(
+                pixels.iter().copied(),
+                [nx, ny],
+                Some((&bad_seed, &[[false; 6]])),
+                None
+            )
+            .is_none()
+        );
+        assert!(
+            super::fit_sky(
+                pixels.iter().copied(),
+                [nx, ny],
+                Some((&[truth], &[])),
+                None
+            )
+            .is_none()
+        );
+
+        let fit = super::fit_sky(pixels.iter().copied(), [nx, ny], None, Some((0.2, false)))
+            .expect("Gaussian + offset should converge");
+        assert!((fit.offset - 0.5).abs() < 0.02);
+        assert!(fit.offset_error.is_finite() && fit.offset_error > 0.0);
+
+        // Verify Schur-complement offset_error against direct 7x7 normal inverse.
+        let mut jt_j = vec![0.0; 7 * 7];
+        let mut rss = 0.0;
+        let g = fit.gaussians[0];
+        for ([x, y], val) in &pixels {
+            let (pred, grad) = gaussian_with_grad(&g, 2, [*x, *y, 0.]);
+            let r = f64::from(*val) - (pred + fit.offset);
+            rss += r * r;
+            let row = [grad[0], grad[1], grad[2], grad[3], grad[4], grad[5], 1.0];
+            for i in 0..7 {
+                for j in 0..7 {
+                    jt_j[i * 7 + j] += row[i] * row[j];
+                }
+            }
+        }
+        let inv = casa_numerics::invert_symmetric_positive_definite(&jt_j, 7)
+            .expect("invertible 7x7 normal matrix");
+        let expected_err = (rss / (pixels.len() - 7) as f64 * inv[6 * 7 + 6]).sqrt();
+        assert!(
+            (fit.offset_error - expected_err).abs() < 1e-10,
+            "schur={} dense={expected_err}",
+            fit.offset_error
+        );
     }
 }

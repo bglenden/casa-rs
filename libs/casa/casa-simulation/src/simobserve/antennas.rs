@@ -12,7 +12,7 @@ use super::{Run, SimobserveError};
 use crate::readantenna::{AntennaConfigFile, read_antenna_config};
 use crate::simutil::baselines::approximate_beam;
 use crate::simutil::pointings::PBCOEFF;
-use crate::simutil::qa;
+use crate::simutil::{SimutilError, qa};
 
 /// What the run takes from its antenna configuration.
 pub(super) struct Array {
@@ -65,13 +65,19 @@ pub(crate) fn repository(data_roots: &[PathBuf], workspace: Option<&Path>) -> Pa
 pub(super) fn resolve(run: &mut Run<'_>, input: &SkyInput) -> Result<Array, SimobserveError> {
     let repository = repository(&run.request.data_roots, run.request.workspace.as_deref());
     let frequency_ghz = qa::value_in(&input.model.specrefval, "GHz")?;
+    if !(frequency_ghz.is_finite() && frequency_ghz > 0.0) {
+        return Err(SimutilError::Frequency(frequency_ghz).into());
+    }
     if upper_prefix(&run.antennalist, 4) == "ALMA" {
         run.antennalist = alma_configuration(&run.antennalist, frequency_ghz, &repository)?;
     }
     let path = search(run, &repository)?;
     let full = read_antenna_config(&path, &*run.request.options.measures)?;
+    let antennas = full.x.len();
+    if antennas == 0 {
+        return Err(SimobserveError::raised("antennalist contains no antennas"));
+    }
     let mut config = full.clone();
-    let antennas = config.x.len();
     if antennas == 1 {
         if run.predict && run.uvmode {
             return Err(SimobserveError::raised(
@@ -83,14 +89,43 @@ pub(super) fn resolve(run: &mut Run<'_>, input: &SkyInput) -> Result<Array, Simo
     if !run.uvmode {
         config = single_dish(config, run.parameters.sdant);
     }
+    if let Some(&diameter) = config
+        .dish_diameter
+        .iter()
+        .find(|&&diameter| !(diameter.is_finite() && diameter > 0.0))
+    {
+        return Err(SimobserveError::raised(format!(
+            "antennalist contains invalid dish diameter {diameter}"
+        )));
+    }
     let mean_diameter = numpy_mean(&config.dish_diameter);
     let primary_beam_arcsec = PBCOEFF * 0.29979 / frequency_ghz / mean_diameter * 3600. * 180. / PI;
+    if !(primary_beam_arcsec.is_finite() && primary_beam_arcsec > 0.0) {
+        return Err(SimobserveError::raised(format!(
+            "primary beam {primary_beam_arcsec}arcsec is not positive and finite"
+        )));
+    }
     let resolution_arcsec = if run.uvmode {
-        approximate_beam(&full, frequency_ghz)?
+        let resolution = approximate_beam(&full, frequency_ghz)?;
+        if !(resolution.is_finite() && resolution > 0.0) {
+            return Err(SimobserveError::raised(
+                "antennalist has no positive baseline length",
+            ));
+        }
+        resolution
     } else {
         if !input.components_only {
             let size = &input.model.size;
-            let smallest = qa::value_in(&size[0], "arcsec")?.min(qa::value_in(&size[1], "arcsec")?);
+            let (width, height) = (
+                qa::value_in(&size[0], "arcsec")?,
+                qa::value_in(&size[1], "arcsec")?,
+            );
+            if !width.is_finite() || !height.is_finite() {
+                return Err(SimobserveError::raised(
+                    "skymodel size must be finite for single-dish simulation",
+                ));
+            }
+            let smallest = width.min(height);
             if smallest < 2.5 * primary_beam_arcsec {
                 return Err(SimobserveError::raised(format!(
                     "skymodel should be larger than 2.5*primary beam. Your skymodel: {smallest:.3} \
@@ -352,6 +387,93 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "correlator = ACA is not allowed for telescope = ALMA. Allowed values: BLC BLC_4x4bit"
+        );
+    }
+
+    #[test]
+    fn resolve_refuses_empty_invalid_diameter_and_coincident_configs() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("p");
+        std::fs::create_dir(&project).unwrap();
+        let sky_input = SkyInput {
+            components_only: true,
+            model: super::super::sky::Model {
+                refdir: "J2000 19h00m00 -23d00m00".into(),
+                cell: [qa::number(0.0), qa::number(0.0)],
+                size: [qa::read("15arcsec").unwrap(), qa::read("15arcsec").unwrap()],
+                nchan: 1,
+                specrefval: qa::read("230GHz").unwrap(),
+                specrefpix: 0.0,
+                width: qa::read("1GHz").unwrap(),
+                stokes: "I".into(),
+            },
+            kind: super::super::sky::InputKind::for_test(),
+        };
+        let run_resolve = |cfg_body: &str, obsmode: &str| {
+            let cfg = dir.path().join("test.cfg");
+            std::fs::write(&cfg, cfg_body).unwrap();
+            let resources =
+                crate::SessionResources::from_controls(&crate::ExecutionControls::default())
+                    .unwrap();
+            let mut params = super::super::SimobserveParameters {
+                project: project.display().to_string(),
+                obsmode: obsmode.into(),
+                antennalist: cfg.display().to_string(),
+                sdantlist: cfg.display().to_string(),
+                complist: cfg.display().to_string(),
+                ..super::super::SimobserveParameters::default()
+            };
+            if obsmode == "sd" {
+                params.complist.clear();
+                params.skymodel = cfg.display().to_string();
+            }
+            let req = super::super::SimobserveRequest {
+                workspace: None,
+                parameters: params,
+                data_roots: Vec::new(),
+                options: crate::SimulatorOptions {
+                    measures: casa_test_support::deterministic_measures_provider(),
+                    resources,
+                    now: casa_core::measures::MEpoch::from_mjd(
+                        60_000.0,
+                        casa_core::measures::EpochRef::UTC,
+                    ),
+                },
+            };
+            let mut run = Run::start(&req, false, None).unwrap();
+            resolve(&mut run, &sky_input)
+        };
+        let empty = "# observatory=ALMA\n# coordsys=LOC\n";
+        assert!(
+            run_resolve(empty, "int")
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("no antennas")
+        );
+        assert!(
+            run_resolve(empty, "sd")
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("no antennas")
+        );
+        let bad_diam = "# observatory=ALMA\n# coordsys=LOC\n0 0 0 0.0 A0 DA1\n10 0 0 12.0 A1 DA2\n";
+        assert!(
+            run_resolve(bad_diam, "int")
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("invalid dish diameter")
+        );
+        let coincident =
+            "# observatory=ALMA\n# coordsys=LOC\n0 0 0 12.0 A0 DA1\n0 0 0 12.0 A1 DA2\n";
+        assert!(
+            run_resolve(coincident, "int")
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("no positive baseline")
         );
     }
 }

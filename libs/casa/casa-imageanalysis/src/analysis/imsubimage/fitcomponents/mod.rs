@@ -143,7 +143,12 @@ impl ImageComponentFit {
             let Some(Value::Array(ArrayValue::Float64(pixel))) = record.get("pixelcoords") else {
                 continue;
             };
-            let [x, y] = [pixel[ndarray::IxDyn(&[0])], pixel[ndarray::IxDyn(&[1])]];
+            let (Some(&x), Some(&y)) = (
+                pixel.get(ndarray::IxDyn(&[0])),
+                pixel.get(ndarray::IxDyn(&[1])),
+            ) else {
+                continue;
+            };
             let [major, minor, angle, ..] = row.convolved;
             let _ = writeln!(
                 output,
@@ -250,6 +255,14 @@ pub fn fit_image_components<T: ComponentFitPixel>(
     image: &dyn ImageInterface<T>,
     options: FitComponentsOptions<'_>,
 ) -> Result<ImageComponentFit, ImageError> {
+    if options
+        .zero_level
+        .is_some_and(|(offset, _)| !offset.is_finite())
+    {
+        return Err(ImageError::CasaSelection(
+            "Zero-level offset must be finite".into(),
+        ));
+    }
     let selection = FitSelection::resolve(
         image,
         options.pixel_box,
@@ -278,6 +291,11 @@ pub fn fit_image_components<T: ComponentFitPixel>(
     let brightness = fit_brightness(image.units());
     let increments = direction.increment();
     let pixel_width = increments[0].abs();
+    if !pixel_width.is_finite() || pixel_width <= 0. {
+        return Err(ImageError::InvalidMetadata(
+            "Direction coordinate increment must be finite and nonzero".into(),
+        ));
+    }
     let pixel_per_arcsec: Vec<_> = increments
         .iter()
         .map(|increment| (std::f64::consts::PI / (180. * 3600.) / increment).abs())
@@ -287,25 +305,7 @@ pub fn fit_image_components<T: ComponentFitPixel>(
     let input_estimates = options.estimates.map(Estimates::read).transpose()?;
     let seeds = input_estimates
         .as_ref()
-        .map(|estimates| {
-            let lower = selection
-                .sky_axes
-                .map(|axis| selection.region.start[axis] as f64);
-            let stride = selection.sky_stride.map(|step| step as f64);
-            estimates
-                .components
-                .iter()
-                .map(|estimate| estimate.parameters(direction, lower, stride))
-                .collect::<Result<Vec<_>, _>>()
-                .map(|parameters| {
-                    let fixed = estimates
-                        .components
-                        .iter()
-                        .map(|estimate| estimate.fixed)
-                        .collect::<Vec<_>>();
-                    (parameters, fixed)
-                })
-        })
+        .map(|estimates| resolve_seeds(estimates, direction, &selection))
         .transpose()?;
     let mask = match PreparedMask::new_for_outputs(
         options.mask,
@@ -363,7 +363,7 @@ pub fn fit_image_components<T: ComponentFitPixel>(
             zero_level,
         );
         if let Some(model) = &fit {
-            let beam = (!beams.is_empty()).then(|| *beams.beam(channel, selection.stokes_pixel));
+            let beam = plane_beam(beams, channel, selection.stokes_pixel)?;
             let frequency = spectral
                 .map(|spectral| {
                     spectral
@@ -433,6 +433,62 @@ pub fn fit_image_components<T: ComponentFitPixel>(
     ))
 }
 
+type ResolvedSeeds = (Vec<[f64; 9]>, Vec<[bool; 6]>);
+
+fn resolve_seeds(
+    estimates: &Estimates,
+    direction: &casa_coordinates::DirectionCoordinate,
+    selection: &FitSelection,
+) -> Result<ResolvedSeeds, ImageError> {
+    let transposed = selection.sky_axes[0] > selection.sky_axes[1];
+    let lower = selection
+        .sky_axes
+        .map(|axis| selection.region.start[axis] as f64);
+    let stride = selection.sky_stride.map(|step| step as f64);
+    let parameters = estimates
+        .components
+        .iter()
+        .map(|estimate| estimate.parameters(direction, lower, stride, transposed))
+        .collect::<Result<Vec<_>, _>>()?;
+    let fixed = estimates
+        .components
+        .iter()
+        .map(|estimate| {
+            let mut flags = estimate.fixed;
+            if transposed {
+                flags.swap(1, 2);
+            }
+            flags
+        })
+        .collect();
+    Ok((parameters, fixed))
+}
+
+fn plane_beam(
+    beams: &ImageBeamSet,
+    channel: usize,
+    stokes: usize,
+) -> Result<Option<casa_images::GaussianBeam>, ImageError> {
+    if beams.is_empty() {
+        return Ok(None);
+    }
+    if (beams.n_channels() > 1 && channel >= beams.n_channels())
+        || (beams.n_stokes() > 1 && stokes >= beams.n_stokes())
+    {
+        return Err(ImageError::InvalidMetadata(format!(
+            "Beam set shape [{}, {}] does not cover channel {channel}, stokes {stokes}",
+            beams.n_channels(),
+            beams.n_stokes()
+        )));
+    }
+    let beam = *beams.beam(channel, stokes);
+    Ok((!beam.is_null()
+        && beam.major.is_finite()
+        && beam.minor.is_finite()
+        && beam.position_angle.is_finite())
+    .then_some(beam))
+}
+
 fn export_plane(
     geometry: &FitGeometry<'_>,
     data: &FitPlane,
@@ -467,6 +523,7 @@ fn fit_value(fit: &SkyFit, position: [f64; 2]) -> f64 {
 struct FitProgress {
     convolved: RecordValue,
     deconvolved: RecordValue,
+    deconvolved_count: usize,
     components: ComponentList,
     planes: Vec<ModelPlane>,
     summary: Vec<SummaryRow>,
@@ -485,6 +542,7 @@ impl FitProgress {
                     &name,
                     Value::Record(component.measurement.record(shape, true)?),
                 );
+                self.deconvolved_count += 1;
             }
             self.components.push(component.shape);
             self.summary.push(component.summary);
@@ -506,10 +564,13 @@ impl FitProgress {
     ) -> ImageComponentFit {
         let mut record = RecordValue::default();
         let count = Value::Scalar(ScalarValue::Int32(self.components.len() as i32));
-        self.convolved.upsert("nelements", count.clone());
+        self.convolved.upsert("nelements", count);
         record.upsert("results", Value::Record(self.convolved));
-        if !self.deconvolved.is_empty() {
-            self.deconvolved.upsert("nelements", count);
+        if self.deconvolved_count > 0 {
+            self.deconvolved.upsert(
+                "nelements",
+                Value::Scalar(ScalarValue::Int32(self.deconvolved_count as i32)),
+            );
             record.upsert("deconvolved", Value::Record(self.deconvolved));
         }
         let converged: Vec<_> = self
@@ -584,28 +645,44 @@ fn noise_value(
     numeric_scale: f64,
 ) -> Result<Option<f64>, ImageError> {
     let Some(input) = input else { return Ok(None) };
-    match input {
-        ComponentFitQuantity::Numeric(value) => Ok(Some(value * numeric_scale)),
-        ComponentFitQuantity::Quantity(quantity) if unit != "rad" && quantity.value() <= 0. => {
-            Ok(None)
-        }
-        ComponentFitQuantity::Quantity(quantity)
-            if unit != "rad" && quantity.unit().name().is_empty() =>
-        {
-            Ok(Some(quantity.value()))
+    let converted = match input {
+        ComponentFitQuantity::Numeric(value) => {
+            if !value.is_finite() {
+                return Err(ImageError::CasaSelection(
+                    "Noise parameter must be finite".into(),
+                ));
+            }
+            Some(value * numeric_scale)
         }
         ComponentFitQuantity::Quantity(quantity) => {
-            let local = [("pixel", UnitVal::NODIM), ("beam", UnitVal::NODIM)];
-            let unit = Unit::with_local_definitions(unit, &local)
-                .map_err(|error| ImageError::CasaSelection(error.to_string()))?;
-            let source = Unit::with_local_definitions(quantity.unit().name(), &local)
-                .map_err(|error| ImageError::CasaSelection(error.to_string()))?;
-            Quantity::with_unit(quantity.value(), source)
-                .get_value_in(&unit)
-                .map(Some)
-                .map_err(|error| ImageError::CasaSelection(error.to_string()))
+            if !quantity.value().is_finite() {
+                return Err(ImageError::CasaSelection(
+                    "Noise parameter must be finite".into(),
+                ));
+            }
+            if unit != "rad" && quantity.value() <= 0. {
+                None
+            } else if unit != "rad" && quantity.unit().name().is_empty() {
+                Some(quantity.value())
+            } else {
+                let local = [("pixel", UnitVal::NODIM), ("beam", UnitVal::NODIM)];
+                let unit = Unit::with_local_definitions(unit, &local)
+                    .map_err(|error| ImageError::CasaSelection(error.to_string()))?;
+                let source = Unit::with_local_definitions(quantity.unit().name(), &local)
+                    .map_err(|error| ImageError::CasaSelection(error.to_string()))?;
+                let value = Quantity::with_unit(quantity.value(), source)
+                    .get_value_in(&unit)
+                    .map_err(|error| ImageError::CasaSelection(error.to_string()))?;
+                Some(value)
+            }
         }
+    };
+    if converted.is_some_and(|value| !value.is_finite()) {
+        return Err(ImageError::CasaSelection(
+            "Noise parameter must be finite".into(),
+        ));
     }
+    Ok(converted)
 }
 
 #[cfg(test)]
@@ -717,5 +794,342 @@ mod tests {
             panic!("missing converged array");
         };
         assert_eq!(conv.as_slice().unwrap(), &[false, false, false]);
+    }
+
+    fn sky_gaussian_image(
+        dir: &std::path::Path,
+        name: &str,
+        data: ndarray::ArrayD<f32>,
+        cdelt: [f64; 2],
+        refpix: [f64; 2],
+        spectral: bool,
+        unit: &str,
+    ) -> casa_images::PagedImage<f32> {
+        use casa_coordinates::{
+            CoordinateSystem, DirectionCoordinate, Projection, ProjectionType, SpectralCoordinate,
+        };
+        use casa_core::measures::direction::DirectionRef;
+        use casa_core::measures::frequency::FrequencyRef;
+        use casa_images::PagedImage;
+
+        let mut coords = CoordinateSystem::new();
+        coords.add_coordinate(DirectionCoordinate::new(
+            DirectionRef::J2000,
+            Projection::new(ProjectionType::SIN),
+            [0.0, 0.0],
+            cdelt,
+            refpix,
+        ));
+        if spectral {
+            coords.add_coordinate(SpectralCoordinate::new(
+                FrequencyRef::LSRK,
+                1.42e9,
+                1e6,
+                0.0,
+                1.42e9,
+            ));
+        }
+        let shape = data.shape().to_vec();
+        let mut img = PagedImage::<f32>::create(shape, coords, dir.join(name)).unwrap();
+        img.put_slice(&data, &vec![0; img.ndim()]).unwrap();
+        img.set_units(unit).unwrap();
+        img.save().unwrap();
+        img
+    }
+
+    fn base_fit_options<'a>() -> super::FitComponentsOptions<'a> {
+        super::FitComponentsOptions {
+            pixel_box: None,
+            region: None,
+            channels: None,
+            stokes: None,
+            mask: None,
+            destinations: &[],
+            stretch: false,
+            include_pixels: &[-1.0],
+            exclude_pixels: &[-1.0],
+            estimates: None,
+            zero_level: None,
+            beams: None,
+            rms: None,
+            report_log: false,
+            noise_fwhm: None,
+        }
+    }
+
+    #[test]
+    fn fitcomponents_includepix_survives_unmasked_nan_and_rejects_nan_bounds_and_options() {
+        use ndarray::{ArrayD, IxDyn, ShapeBuilder};
+
+        let dir = tempfile::tempdir().unwrap();
+        let arcsec = std::f64::consts::PI / 648_000.0;
+        let mut data = ArrayD::from_shape_fn(IxDyn(&[33, 33]).f(), |idx| {
+            let dx = idx[0] as f64 - 16.0;
+            let dy = idx[1] as f64 - 16.0;
+            let noise = 0.02 * (((idx[0] * 13 + idx[1] * 29) % 11) as f64 - 5.0) / 5.0;
+            (5.0 * (-4.0 * std::f64::consts::LN_2 * ((dx / 6.0).powi(2) + (dy / 4.0).powi(2)))
+                .exp()
+                + noise) as f32
+        });
+        data[IxDyn(&[2, 2])] = f32::NAN;
+        let img = sky_gaussian_image(
+            dir.path(),
+            "nan.im",
+            data,
+            [-arcsec, arcsec],
+            [16.0, 16.0],
+            false,
+            "Jy/pixel",
+        );
+
+        let mut opts = base_fit_options();
+        opts.include_pixels = &[-1.0, 10.0];
+        opts.report_log = true;
+        let fit = super::fit_image_components(&img, opts).unwrap();
+        let Some(Value::Array(ArrayValue::Bool(conv))) = fit.record.get("converged") else {
+            panic!("missing converged");
+        };
+        assert_eq!(conv.as_slice().unwrap(), &[true]);
+        assert!(!fit.log_text().contains("NaN"));
+
+        let mut nan_inc = base_fit_options();
+        nan_inc.include_pixels = &[f64::NAN, 1.0];
+        assert!(super::fit_image_components(&img, nan_inc).is_err());
+
+        let mut nan_off = base_fit_options();
+        nan_off.zero_level = Some((f64::NAN, false));
+        assert!(super::fit_image_components(&img, nan_off).is_err());
+
+        let mut inf_rms = base_fit_options();
+        inf_rms.rms = Some(super::ComponentFitQuantity::Numeric(f64::INFINITY));
+        assert!(super::fit_image_components(&img, inf_rms).is_err());
+
+        let mut inf_nf = base_fit_options();
+        inf_nf.noise_fwhm = Some(super::ComponentFitQuantity::Numeric(f64::INFINITY));
+        assert!(super::fit_image_components(&img, inf_nf).is_err());
+    }
+
+    #[test]
+    fn fitcomponents_exact_beam_boundary_summary_decon_pa_and_null_beam_cube() {
+        use casa_images::{GaussianBeam, ImageBeamSet};
+        use ndarray::{ArrayD, IxDyn, ShapeBuilder};
+
+        let dir = tempfile::tempdir().unwrap();
+        let arcsec = std::f64::consts::PI / 648_000.0;
+        // Plane 0: exact minor == beam (6" x 4" PA=0 deg) with beam 4" x 4"
+        // Plane 1: resolved PA=150 deg (6" x 5" PA=150 deg) with beam 4" x 4"
+        let (s150, c150) = 150.0_f64.to_radians().sin_cos();
+        let data = ArrayD::from_shape_fn(IxDyn(&[33, 33, 2]).f(), |idx| {
+            let dx = idx[0] as f64 - 16.0;
+            let dy = idx[1] as f64 - 16.0;
+            if idx[2] == 0 {
+                (5.0 * (-4.0 * std::f64::consts::LN_2 * ((dx / 4.0).powi(2) + (dy / 6.0).powi(2)))
+                    .exp()) as f32
+            } else {
+                let u = (-s150 * dx + c150 * dy) / 6.0;
+                let v = (c150 * dx + s150 * dy) / 5.0;
+                (5.0 * (-4.0 * std::f64::consts::LN_2 * (u * u + v * v)).exp()) as f32
+            }
+        });
+        let img = sky_gaussian_image(
+            dir.path(),
+            "deconv.im",
+            data,
+            [-arcsec, arcsec],
+            [16.0, 16.0],
+            true,
+            "Jy/beam",
+        );
+
+        let beam = GaussianBeam::new(4.0 * arcsec, 4.0 * arcsec, 0.0);
+        let beams = ImageBeamSet::new(beam);
+        let mut opts = base_fit_options();
+        opts.beams = Some(&beams);
+        opts.rms = Some(super::ComponentFitQuantity::Numeric(0.5));
+        let fit = super::fit_image_components(&img, opts).unwrap();
+        let Some(Value::Array(ArrayValue::Bool(conv))) = fit.record.get("converged") else {
+            panic!("missing converged");
+        };
+        assert_eq!(conv.as_slice().unwrap(), &[true, true]);
+        let summary = fit.summary_text();
+        assert!(
+            summary.contains("+1.50000e+02"),
+            "DeconPA should be +150 deg, not -30 deg:\n{summary}"
+        );
+        assert!(
+            !summary.contains("-3.00000e+01"),
+            "negative DeconPA:\n{summary}"
+        );
+
+        // Per-plane beam set with null beam on channel 0 and valid beam on channel 1.
+        let mixed = ImageBeamSet::from_grid(vec![vec![GaussianBeam::default()], vec![beam]]);
+        let mut opts2 = base_fit_options();
+        opts2.beams = Some(&mixed);
+        opts2.rms = Some(super::ComponentFitQuantity::Numeric(0.5));
+        let fit2 = super::fit_image_components(&img, opts2).unwrap();
+        let Some(Value::Record(deconv)) = fit2.record.get("deconvolved") else {
+            panic!("missing deconvolved record");
+        };
+        assert_eq!(
+            deconv.get("nelements"),
+            Some(&Value::Scalar(casa_core::ScalarValue::Int32(1)))
+        );
+    }
+
+    #[test]
+    fn fitcomponents_write_images_skips_unselected_and_masks_non_finite_residual() {
+        use casa_images::{MutableImageInterface, PagedImage};
+        use ndarray::{ArrayD, IxDyn, ShapeBuilder};
+
+        let dir = tempfile::tempdir().unwrap();
+        let arcsec = std::f64::consts::PI / 648_000.0;
+        let mut data = ArrayD::from_shape_fn(IxDyn(&[25, 25, 3]).f(), |idx| {
+            let dx = idx[0] as f64 - 12.0;
+            let dy = idx[1] as f64 - 12.0;
+            (5.0 * (-4.0 * std::f64::consts::LN_2 * ((dx / 5.0).powi(2) + (dy / 4.0).powi(2)))
+                .exp()) as f32
+        });
+        // Put an unmasked NaN on channel 1 outside includepix so channel 1 converges,
+        // and verify residual output masks that NaN pixel instead of leaving it unmasked.
+        data[IxDyn(&[1, 1, 1])] = f32::NAN;
+        let img = sky_gaussian_image(
+            dir.path(),
+            "cube_prod.im",
+            data,
+            [-arcsec, arcsec],
+            [12.0, 12.0],
+            true,
+            "Jy/pixel",
+        );
+
+        let mut opts = base_fit_options();
+        opts.channels = Some("1");
+        opts.include_pixels = &[-1.0, 10.0];
+        let fit = super::fit_image_components(&img, opts).unwrap();
+
+        let mut resid = PagedImage::<f32>::create(
+            vec![25, 25, 3],
+            img.coordinates().clone(),
+            dir.path().join("resid.im"),
+        )
+        .unwrap();
+        fit.write_images(
+            &img,
+            None,
+            Some(&mut resid as &mut dyn MutableImageInterface<f32>),
+        )
+        .unwrap();
+        let out = resid.get().unwrap();
+        let mask = resid
+            .get_mask_slice(&[0, 0, 0], &[25, 25, 3], &[1, 1, 1])
+            .unwrap()
+            .expect("non-finite residual pixel should create mask");
+        assert!(!mask[IxDyn(&[1, 1, 1])]);
+        assert!(mask[IxDyn(&[12, 12, 1])]);
+        assert!(out[IxDyn(&[12, 12, 1])].abs() < 1e-4);
+        assert_eq!(out[IxDyn(&[12, 12, 0])], 0.0);
+        assert_eq!(out[IxDyn(&[12, 12, 2])], 0.0);
+    }
+
+    #[test]
+    fn fitcomponents_rectangular_fixed_abp_and_transposed_estimates_round_trip() {
+        use casa_coordinates::{CoordinateSystem, DirectionCoordinate, Projection, ProjectionType};
+        use casa_core::measures::direction::DirectionRef;
+        use casa_images::PagedImage;
+        use ndarray::{ArrayD, IxDyn, ShapeBuilder};
+
+        let dir = tempfile::tempdir().unwrap();
+        let arcsec = std::f64::consts::PI / 648_000.0;
+
+        // 1. Rectangular pixels cdelt=[-1", 4"] with 8" x 6" PA=0 deg fixed abp
+        let rect_data = ArrayD::from_shape_fn(IxDyn(&[33, 33]).f(), |idx| {
+            let d_ra = -(idx[0] as f64 - 16.0) * 1.0;
+            let d_dec = (idx[1] as f64 - 16.0) * 4.0;
+            let u = d_dec / 8.0;
+            let v = d_ra / 6.0;
+            (5.0 * (-4.0 * std::f64::consts::LN_2 * (u * u + v * v)).exp()) as f32
+        });
+        let rect_img = sky_gaussian_image(
+            dir.path(),
+            "rect_pa0.im",
+            rect_data,
+            [-arcsec, 4.0 * arcsec],
+            [16.0, 16.0],
+            false,
+            "Jy/pixel",
+        );
+        let est_path = dir.path().join("rect_est.txt");
+        std::fs::write(&est_path, "5.0, 16, 16, 8arcsec, 6arcsec, 0deg, abp\n").unwrap();
+        let mut opts = base_fit_options();
+        opts.estimates = Some(&est_path);
+        let fit = super::fit_image_components(&rect_img, opts).unwrap();
+        let Some(Value::Record(results)) = fit.record.get("results") else {
+            panic!("missing results");
+        };
+        let Some(Value::Record(c0)) = results.get("component0") else {
+            panic!("missing component0");
+        };
+        let Some(Value::Record(peak)) = c0.get("peak") else {
+            panic!("missing peak");
+        };
+        let Some(Value::Scalar(casa_core::ScalarValue::Float64(peak_val))) = peak.get("value")
+        else {
+            panic!("missing peak value");
+        };
+        assert!(
+            (*peak_val - 5.0).abs() < 1e-3,
+            "rect fixed abp peak={peak_val}"
+        );
+
+        // 2. Transposed [Dec, RA] image: estimates_text() round-trips cleanly with fixed xy.
+        let mut coords = CoordinateSystem::new();
+        coords.add_coordinate(DirectionCoordinate::new(
+            DirectionRef::J2000,
+            Projection::new(ProjectionType::SIN),
+            [0.0, 0.0],
+            [-arcsec, arcsec],
+            [16.0, 16.0],
+        ));
+        coords.transpose_axes(&[1, 0], &[1, 0]).unwrap();
+        // Axis 0 is Dec (peak at 20), Axis 1 is RA (peak at 12).
+        let tr_data = ArrayD::from_shape_fn(IxDyn(&[33, 33]).f(), |idx| {
+            let d_dec = idx[0] as f64 - 20.0;
+            let d_ra = idx[1] as f64 - 12.0;
+            (5.0 * (-4.0 * std::f64::consts::LN_2 * ((d_ra / 4.0).powi(2) + (d_dec / 6.0).powi(2)))
+                .exp()) as f32
+        });
+        let mut tr_img =
+            PagedImage::<f32>::create(vec![33, 33], coords, dir.path().join("tr.im")).unwrap();
+        tr_img.put_slice(&tr_data, &[0, 0]).unwrap();
+        tr_img.set_units("Jy/pixel").unwrap();
+        tr_img.save().unwrap();
+
+        let auto_fit = super::fit_image_components(&tr_img, base_fit_options()).unwrap();
+        let est_text = auto_fit.estimates_text();
+        let line = est_text.trim();
+        let tr_est_path = dir.path().join("tr_est.txt");
+        std::fs::write(&tr_est_path, format!("{line}, xy\n")).unwrap();
+        let mut tr_opts = base_fit_options();
+        tr_opts.estimates = Some(&tr_est_path);
+        let refit = super::fit_image_components(&tr_img, tr_opts).unwrap();
+        let Some(Value::Record(refit_res)) = refit.record.get("results") else {
+            panic!("missing refit results");
+        };
+        let Some(Value::Record(rc0)) = refit_res.get("component0") else {
+            panic!("missing refit component0");
+        };
+        let Some(Value::Array(ArrayValue::Float64(px))) = rc0.get("pixelcoords") else {
+            panic!("missing pixelcoords");
+        };
+        assert!(
+            (px[IxDyn(&[0])] - 20.0).abs() < 1e-2,
+            "axis0={}",
+            px[IxDyn(&[0])]
+        );
+        assert!(
+            (px[IxDyn(&[1])] - 12.0).abs() < 1e-2,
+            "axis1={}",
+            px[IxDyn(&[1])]
+        );
     }
 }

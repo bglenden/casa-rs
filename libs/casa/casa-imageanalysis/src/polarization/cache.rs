@@ -2,17 +2,21 @@
 
 //! Cached single-pass Stokes plane extraction and direct slice access for `imagepol`.
 
-use std::sync::{Arc, Mutex};
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
-use casa_coordinates::{CoordinateSystem, StokesCoordinate, StokesType};
+use casa_coordinates::{CoordinateSystem, StokesCoordinate};
 use casa_core::ArrayD;
 use ndarray::{Axis, IxDyn, ShapeBuilder};
 
+use super::sigma::normalize_clip;
 use super::stokes::{
-    ExtractedStokes, PolComponent, check_beams_equal_across_stokes, handle_image_info,
-    into_fortran_array, read_handle_f32_and_info, single_stokes_image_info, stokes_axis_and_types,
+    ExtractedStokes, PolComponent, check_beams_equal_across_stokes, combine_masks,
+    handle_image_info, into_fortran_array, read_handle_f32_and_info, single_stokes_image_info,
+    stokes_axis_and_types, subset_single_stokes_image_info, total_pol_presence,
 };
+use crate::analysis::evaluate_image_tool_mask_section;
 use crate::analysis::imsubimage::{
     ImageRegionSection, SubimageOptions, SubimagePlan, SubimageRegion,
 };
@@ -22,9 +26,16 @@ use casa_images::{ImageError, ImageInfo, ImageInterface, TempImage, TempStorageP
 
 const MAX_FULL_CACHE_ELEMS: usize = 32_000_000;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SourceStamp {
+    file_count: usize,
+    total_bytes: u64,
+    latest_mtime: Option<SystemTime>,
+}
+
 #[derive(Default)]
 pub(super) struct PolCache {
-    stamp: Option<Option<SystemTime>>,
+    stamp: Option<Option<SourceStamp>>,
     info: Option<ImageInfo>,
     planes: [Option<Arc<ExtractedStokes>>; 4],
     sigmas: [Option<(f64, f64)>; 4],
@@ -36,12 +47,27 @@ impl PolCache {
     }
 
     fn sync_stamp(&mut self, handle: &ImageHandle) {
-        let current = Some(source_mtime(handle));
+        let current = Some(source_stamp(handle));
         if self.stamp != current {
+            if self.stamp.is_some() {
+                discard_paged_pixel_cache(handle);
+            }
             self.clear();
             self.stamp = current;
         }
     }
+}
+
+fn discard_paged_pixel_cache(handle: &ImageHandle) {
+    match handle {
+        ImageHandle::Float(Storage::Paged(img)) => img.discard_clean_pixel_cache(),
+        ImageHandle::Double(Storage::Paged(img)) => img.discard_clean_pixel_cache(),
+        _ => {}
+    }
+}
+
+pub(super) fn lock_cache(mutex: &Mutex<PolCache>) -> MutexGuard<'_, PolCache> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub(super) struct PolSource<'a> {
@@ -57,16 +83,9 @@ impl<'a> PolSource<'a> {
         }
     }
 
-    pub(super) fn uncached(handle: &'a ImageHandle) -> Self {
-        Self {
-            handle,
-            cache: None,
-        }
-    }
-
     pub(super) fn info(&self) -> Result<ImageInfo, ImageError> {
         if let Some(cache_mtx) = self.cache {
-            let mut guard = cache_mtx.lock().unwrap();
+            let mut guard = lock_cache(cache_mtx);
             guard.sync_stamp(self.handle);
             if let Some(info) = &guard.info {
                 return Ok(info.clone());
@@ -84,12 +103,13 @@ impl<'a> PolSource<'a> {
         clip: f64,
         compute: impl FnOnce(&ExtractedStokes) -> Result<f64, ImageError>,
     ) -> Result<f64, ImageError> {
+        let eff_clip = normalize_clip(clip)?;
         let slot = which.slot();
         if let Some(cache_mtx) = self.cache {
-            let guard = cache_mtx.lock().unwrap();
+            let mut guard = lock_cache(cache_mtx);
+            guard.sync_stamp(self.handle);
             if let Some((c, sig)) = guard.sigmas[slot]
-                && guard.stamp == Some(source_mtime(self.handle))
-                && (c - clip).abs() == 0.0
+                && c.to_bits() == eff_clip.to_bits()
             {
                 return Ok(sig);
             }
@@ -97,9 +117,9 @@ impl<'a> PolSource<'a> {
         let (plane, _, _, _) = self.get_plane(which, None, None, false)?;
         let sig = compute(&plane)?;
         if let Some(cache_mtx) = self.cache {
-            let mut guard = cache_mtx.lock().unwrap();
+            let mut guard = lock_cache(cache_mtx);
             guard.sync_stamp(self.handle);
-            guard.sigmas[slot] = Some((clip, sig));
+            guard.sigmas[slot] = Some((eff_clip, sig));
         }
         Ok(sig)
     }
@@ -112,8 +132,45 @@ impl<'a> PolSource<'a> {
         stretch: bool,
     ) -> Result<(Arc<ExtractedStokes>, CoordinateSystem, String, ImageInfo), ImageError> {
         let has_region = region.is_some_and(|r| !r.trim().is_empty());
-        if !has_region && let Some(cache_mtx) = self.cache {
-            let mut guard = cache_mtx.lock().unwrap();
+        let has_mask = mask_expr.is_some_and(|m| !m.trim().is_empty());
+        if has_region {
+            return extract_stokes_plane_region(self.handle, which, region, mask_expr, stretch);
+        }
+        let (plane, coords, units, info) = self.get_full_plane(which)?;
+        if !has_mask {
+            return Ok((plane, coords, units, info));
+        }
+        let shape = self.handle.shape();
+        let (_, stokes_axis, _) = stokes_axis_and_types(self.handle.coordinates())?;
+        let mut start = vec![0; shape.len()];
+        start[stokes_axis] = plane.stokes_idx_in_source;
+        let mut count = shape.to_vec();
+        count[stokes_axis] = 1;
+        let stride = vec![1; shape.len()];
+        let expr_mask = evaluate_mask_section(
+            mask_expr,
+            shape,
+            self.handle.coordinates(),
+            &start,
+            &count,
+            &stride,
+            stretch,
+        )?;
+        let combined = combine_masks(plane.mask.clone(), expr_mask).map(into_fortran_array);
+        let masked_plane = Arc::new(ExtractedStokes {
+            data: plane.data.clone(),
+            mask: combined,
+            stokes_idx_in_source: plane.stokes_idx_in_source,
+        });
+        Ok((masked_plane, coords, units, info))
+    }
+
+    fn get_full_plane(
+        &self,
+        which: PolComponent,
+    ) -> Result<(Arc<ExtractedStokes>, CoordinateSystem, String, ImageInfo), ImageError> {
+        if let Some(cache_mtx) = self.cache {
+            let mut guard = lock_cache(cache_mtx);
             guard.sync_stamp(self.handle);
             if let Some(plane) = guard.planes[which.slot()].clone() {
                 let coords = self.handle.coordinates().clone();
@@ -130,20 +187,16 @@ impl<'a> PolSource<'a> {
                     guard.info = Some(info.clone());
                     info
                 };
-                let out_info = single_stokes_image_info(&info, plane.stokes_idx_in_source);
+                let out_info = single_stokes_image_info(&info, plane.stokes_idx_in_source)?;
                 return Ok((plane, out_coords, self.handle.units().to_owned(), out_info));
             }
-        }
-
-        if has_region {
-            return extract_stokes_plane_uncached(self.handle, which, region, mask_expr, stretch);
         }
 
         let (plane, out_coords, units, out_info, src_info) =
             extract_single_stokes_direct(self.handle, which)?;
         let arc = Arc::new(plane);
         if let Some(cache_mtx) = self.cache {
-            let mut guard = cache_mtx.lock().unwrap();
+            let mut guard = lock_cache(cache_mtx);
             guard.sync_stamp(self.handle);
             guard.info = Some(src_info);
             guard.planes[which.slot()] = Some(Arc::clone(&arc));
@@ -155,11 +208,18 @@ impl<'a> PolSource<'a> {
         let Some(cache_mtx) = self.cache else {
             return Ok(());
         };
-        let nelems: usize = self.handle.shape().iter().product();
+        let Some(nelems) = self
+            .handle
+            .shape()
+            .iter()
+            .try_fold(1usize, |acc, &dim| acc.checked_mul(dim))
+        else {
+            return Ok(());
+        };
         if nelems > MAX_FULL_CACHE_ELEMS {
             return Ok(());
         }
-        let mut guard = cache_mtx.lock().unwrap();
+        let mut guard = lock_cache(cache_mtx);
         guard.sync_stamp(self.handle);
         let (_, stokes_axis, types) = stokes_axis_and_types(self.handle.coordinates())?;
         let missing_present = comps
@@ -193,7 +253,7 @@ impl<'a> PolSource<'a> {
                 }));
             }
         }
-        let mut guard = cache_mtx.lock().unwrap();
+        let mut guard = lock_cache(cache_mtx);
         guard.sync_stamp(self.handle);
         guard.info = Some(info);
         for (slot, item) in extracted.into_iter().enumerate() {
@@ -216,14 +276,96 @@ fn slice_stokes_axis<T: Copy + Default>(
     out
 }
 
-fn source_mtime(handle: &ImageHandle) -> Option<SystemTime> {
-    let path = handle.path()?;
-    let target = if path.is_file() {
-        path.to_path_buf()
-    } else {
-        path.join("table.dat")
+fn fold_file_meta(stamp: &mut SourceStamp, path: &Path) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return;
     };
-    std::fs::metadata(target).and_then(|m| m.modified()).ok()
+    if !meta.is_file() {
+        return;
+    }
+    stamp.file_count += 1;
+    stamp.total_bytes = stamp.total_bytes.saturating_add(meta.len());
+    if let Ok(mtime) = meta.modified() {
+        stamp.latest_mtime = Some(match stamp.latest_mtime {
+            Some(prev) => prev.max(mtime),
+            None => mtime,
+        });
+    }
+}
+
+fn fold_table_dir(stamp: &mut SourceStamp, dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str == "table.dat" || name_str.starts_with("table.f") {
+            fold_file_meta(stamp, &entry.path());
+        }
+    }
+}
+
+fn source_stamp(handle: &ImageHandle) -> Option<SourceStamp> {
+    let path = handle.path()?;
+    let mut stamp = SourceStamp {
+        file_count: 0,
+        total_bytes: 0,
+        latest_mtime: None,
+    };
+    if path.is_file() {
+        fold_file_meta(&mut stamp, path);
+    } else if path.is_dir() {
+        fold_table_dir(&mut stamp, path);
+        if let Ok(entries) = std::fs::read_dir(path) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() && p.join("table.dat").is_file() {
+                    fold_table_dir(&mut stamp, &p);
+                }
+            }
+        }
+    }
+    (stamp.file_count > 0).then_some(stamp)
+}
+
+fn normalize_mask_expr(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if Path::new(trimmed).exists() {
+        format!("\"{trimmed}\"")
+    } else if let Some((left, _)) = trimmed.split_once(':')
+        && !trimmed.contains([' ', '>', '<', '=', '!', '&', '|', '(', ')'])
+        && Path::new(left).exists()
+    {
+        format!("mask(\"{trimmed}\")")
+    } else if let Some(operator) = trimmed.find(['<', '>', '=', '!'])
+        && let (name, suffix) = trimmed.split_at(operator)
+        && Path::new(name.trim()).exists()
+    {
+        format!("\"{}\"{suffix}", name.trim())
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn evaluate_mask_section(
+    mask_expr: Option<&str>,
+    shape: &[usize],
+    coords: &CoordinateSystem,
+    start: &[usize],
+    count: &[usize],
+    stride: &[usize],
+    stretch: bool,
+) -> Result<Option<ArrayD<bool>>, ImageError> {
+    let Some(raw) = mask_expr.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let expr = normalize_mask_expr(raw);
+    let evaluated =
+        evaluate_image_tool_mask_section(&expr, shape, coords, (start, count, stride), stretch)?;
+    Ok(Some(into_fortran_array(evaluated)))
 }
 
 fn extract_single_stokes_direct(
@@ -287,7 +429,7 @@ fn extract_single_stokes_direct(
 
     let mut out_coords = full_coords;
     out_coords.replace_coordinate(coord_idx, StokesCoordinate::new(vec![target_stokes]));
-    let out_info = single_stokes_image_info(&info, stokes_pos);
+    let out_info = single_stokes_image_info(&info, stokes_pos)?;
     Ok((
         ExtractedStokes {
             data: into_fortran_array(data),
@@ -301,29 +443,24 @@ fn extract_single_stokes_direct(
     ))
 }
 
-fn extract_stokes_plane_uncached(
+fn extract_stokes_plane_region(
     handle: &ImageHandle,
     which: PolComponent,
     region: Option<&str>,
-    _mask_expr: Option<&str>,
-    _stretch: bool,
+    mask_expr: Option<&str>,
+    stretch: bool,
 ) -> Result<(Arc<ExtractedStokes>, CoordinateSystem, String, ImageInfo), ImageError> {
     let reg_str = region.map(str::trim).unwrap_or("");
-    if reg_str.is_empty() {
-        let (plane, coords, units, info, _) = extract_single_stokes_direct(handle, which)?;
-        return Ok((Arc::new(plane), coords, units, info));
-    }
-
     match handle {
         ImageHandle::Float(Storage::Paged(img)) => {
-            extract_region_from_image(img.as_ref(), which, reg_str)
+            extract_region_from_image(img.as_ref(), which, reg_str, mask_expr, stretch)
         }
         ImageHandle::Float(Storage::Temp {
             image, fits: None, ..
-        }) => extract_region_from_image(image.as_ref(), which, reg_str),
+        }) => extract_region_from_image(image.as_ref(), which, reg_str, mask_expr, stretch),
         _ => {
             let f32_img = as_f32_temp_image(handle)?;
-            extract_region_from_image(&f32_img, which, reg_str)
+            extract_region_from_image(&f32_img, which, reg_str, mask_expr, stretch)
         }
     }
 }
@@ -332,6 +469,8 @@ fn extract_region_from_image<I: ImageInterface<f32>>(
     img: &I,
     which: PolComponent,
     reg_str: &str,
+    mask_expr: Option<&str>,
+    stretch: bool,
 ) -> Result<(Arc<ExtractedStokes>, CoordinateSystem, String, ImageInfo), ImageError> {
     let full_coords = img.coordinates().clone();
     let (coord_idx, stokes_axis, types) = stokes_axis_and_types(&full_coords)?;
@@ -361,16 +500,58 @@ fn extract_region_from_image<I: ImageInterface<f32>>(
         },
     )?;
     let section = ImageRegionSection::resolve(img, Some(SubimageRegion::Text(reg_str)), true)?;
-    let slice_data = img.get_slice(&section.start, &section.count, &section.stride)?;
-    let slice_mask = super::stokes::combine_masks(
-        img.get_mask_slice(&section.start, &section.count, &section.stride)?,
-        section.membership,
-    );
-    let plane_data = slice_stokes_axis(&slice_data, stokes_axis, stokes_pos);
-    let plane_mask = slice_mask.map(|m| slice_stokes_axis(&m, stokes_axis, stokes_pos));
+    let s_start = section.start[stokes_axis];
+    let s_count = section.count[stokes_axis];
+    let s_stride = section.stride[stokes_axis];
+    let Some(local_stokes_pos) = stokes_pos
+        .checked_sub(s_start)
+        .filter(|&d| s_stride > 0 && d % s_stride == 0)
+        .map(|d| d / s_stride)
+        .filter(|&idx| idx < s_count)
+    else {
+        return Err(ImageError::InvalidMetadata(format!(
+            "Selected region does not contain Stokes {}",
+            target_stokes.name()
+        )));
+    };
+
+    let mut plane_start = section.start.clone();
+    plane_start[stokes_axis] = stokes_pos;
+    let mut plane_count = section.count.clone();
+    plane_count[stokes_axis] = 1;
+    let mut plane_stride = section.stride.clone();
+    plane_stride[stokes_axis] = 1;
+
+    let plane_data =
+        into_fortran_array(img.get_slice(&plane_start, &plane_count, &plane_stride)?);
+    let img_mask = img
+        .get_mask_slice(&plane_start, &plane_count, &plane_stride)?
+        .map(into_fortran_array);
+    let reg_mask = section
+        .membership
+        .map(|m| slice_stokes_axis(&m, stokes_axis, local_stokes_pos));
+    let expr_mask = evaluate_mask_section(
+        mask_expr,
+        img.shape(),
+        &full_coords,
+        &plane_start,
+        &plane_count,
+        &plane_stride,
+        stretch,
+    )?;
+    let plane_mask =
+        combine_masks(combine_masks(img_mask, reg_mask), expr_mask).map(into_fortran_array);
+
     let mut out_coords = plan.coordinates.clone();
     out_coords.replace_coordinate(coord_idx, StokesCoordinate::new(vec![target_stokes]));
-    let out_info = single_stokes_image_info(&info, stokes_pos);
+    let out_info = subset_single_stokes_image_info(
+        &info,
+        &full_coords,
+        &section.start,
+        &section.count,
+        &section.stride,
+        stokes_pos,
+    )?;
     Ok((
         Arc::new(ExtractedStokes {
             data: plane_data,
@@ -418,24 +599,21 @@ pub(super) fn precheck_stokes_beams(
     check_beams_equal_across_stokes(&source.info()?, &indices)
 }
 
-pub(super) fn precheck_stokes_beams_with_optional_v(
+pub(super) fn precheck_total_pol_beams(
     source: &PolSource<'_>,
-    required: &[PolComponent],
+    include_i: bool,
 ) -> Result<(), ImageError> {
     let (_, _, types) = stokes_axis_and_types(source.handle.coordinates())?;
-    let mut indices = Vec::with_capacity(required.len() + 1);
-    for comp in required {
-        if let Some(pos) = types.iter().position(|&t| t == comp.stokes_type()) {
-            indices.push(pos);
-        } else {
-            return Err(ImageError::InvalidMetadata(format!(
-                "Image does not contain Stokes {}",
-                comp.stokes_type().name()
-            )));
-        }
+    let (has_qu, has_v) = total_pol_presence(&types)?;
+    let mut required = Vec::with_capacity(4);
+    if include_i {
+        required.push(PolComponent::I);
     }
-    if let Some(pos) = types.iter().position(|&t| t == StokesType::V) {
-        indices.push(pos);
+    if has_qu {
+        required.extend([PolComponent::Q, PolComponent::U]);
     }
-    check_beams_equal_across_stokes(&source.info()?, &indices)
+    if has_v {
+        required.push(PolComponent::V);
+    }
+    precheck_stokes_beams(source, &required)
 }

@@ -98,19 +98,23 @@ pub fn select_tool_data_description(
     if rows.is_empty() {
         return Ok(Vec::new());
     }
-    let column = reference
-        .map(|reference| reference.parent_column("DATA_DESC_ID"))
-        .transpose()?
-        .unwrap_or("DATA_DESC_ID");
     let parts = member_rows(members, main.row_count(), &rows);
-    let mut ids = if !parts.is_empty() {
-        concatenate_scalars(&parts, &[column])?
+    let (column, mut ids) = if !parts.is_empty() {
+        (
+            "DATA_DESC_ID",
+            concatenate_scalars(&parts, &["DATA_DESC_ID"])?,
+        )
     } else if let Some(reference) = reference {
-        reference
+        let column = reference.parent_column("DATA_DESC_ID")?;
+        let ids = reference
             .parent()
-            .required_scalar_columns_owned_for_rows(&[column], &reference.parent_rows(&rows)?)?
+            .required_scalar_columns_owned_for_rows(&[column], &reference.parent_rows(&rows)?)?;
+        (column, ids)
     } else {
-        main.required_scalar_columns_owned_for_rows(&[column], &rows)?
+        (
+            "DATA_DESC_ID",
+            main.required_scalar_columns_owned_for_rows(&["DATA_DESC_ID"], &rows)?,
+        )
     };
     let Some(RequiredScalarColumnValues::Int32(ids)) = ids.remove(column) else {
         return Err(input("DATA_DESC_ID must contain an integer"));
@@ -127,6 +131,9 @@ pub fn select_tool_data_description(
 /// # Errors
 /// A data description or its spectral window cannot be read.
 pub fn selected_channel_count(ms: &MeasurementSet) -> MsResult<usize> {
+    if ms.row_count() == 0 {
+        return Err(input("no selected spectral windows"));
+    }
     let dd = ms.data_description()?;
     let spw = ms.spectral_window()?;
     let used = if dd.row_count() == 1 {
@@ -247,7 +254,8 @@ pub fn read_tool_visibility(
         .transpose()?;
     let mut fields = BTreeMap::new();
     if names.contains("axis_info") {
-        let RequiredScalarColumnValues::Int32(ids) = &read.scalar_columns["DATA_DESC_ID"] else {
+        let Some(RequiredScalarColumnValues::Int32(ids)) = read.scalar_columns.get("DATA_DESC_ID")
+        else {
             return Err(input("DATA_DESC_ID must contain an integer"));
         };
         let ms = metadata.ok_or_else(|| input("axis_info requires MeasurementSet metadata"))?;
@@ -707,11 +715,11 @@ impl<'a> VisibilityRead<'a> {
     ) -> MsResult<()> {
         if names.contains("ifr_number") {
             let (
-                RequiredScalarColumnValues::Int32(first),
-                RequiredScalarColumnValues::Int32(second),
+                Some(RequiredScalarColumnValues::Int32(first)),
+                Some(RequiredScalarColumnValues::Int32(second)),
             ) = (
-                &self.scalar_columns["ANTENNA1"],
-                &self.scalar_columns["ANTENNA2"],
+                self.scalar_columns.get("ANTENNA1"),
+                self.scalar_columns.get("ANTENNA2"),
             )
             else {
                 return Err(input("invalid antenna ID column type"));
@@ -755,14 +763,23 @@ impl<'a> VisibilityRead<'a> {
                 && !self.rows.is_empty()
             {
                 let flags = self.channel_flags(channels)?;
-                let cell_width = flags.shape()[0] * flags.shape()[1];
+                let &[correlations, channel_count, row_count] = flags.shape() else {
+                    return Err(input(
+                        "FLAG block must have correlation, channel and row axes",
+                    ));
+                };
+                let cell_width = baseline_axis::element_count(&[correlations, channel_count])?;
                 let memory = flags
                     .as_slice_memory_order()
                     .ok_or_else(|| input("FLAG block is not contiguous"))?;
-                let row_flags = memory
-                    .chunks_exact(cell_width)
-                    .map(|row| row.iter().all(|&flagged| flagged))
-                    .collect();
+                let row_flags = if cell_width == 0 {
+                    vec![true; row_count]
+                } else {
+                    memory
+                        .chunks_exact(cell_width)
+                        .map(|row| row.iter().all(|&flagged| flagged))
+                        .collect()
+                };
                 fields.insert(
                     name.into(),
                     Value::Array(ArrayValue::Bool(vector(row_flags))),
@@ -889,8 +906,8 @@ impl<'a> VisibilityRead<'a> {
             let ArrayValue::Float64(values) = &uvw else {
                 return Err(input("UVW cells must be double precision"));
             };
-            if !self.rows.is_empty() && values.shape().first() != Some(&3) {
-                return Err(input("UVW cells must have three components"));
+            if !self.rows.is_empty() && values.shape() != [3, self.rows.len()] {
+                return Err(input("UVW cells must have three components per row"));
             }
             let memory = values
                 .as_slice_memory_order()
@@ -906,10 +923,7 @@ impl<'a> VisibilityRead<'a> {
                 }
             }
             if names.contains("uvdist") {
-                let meters = uvw_rows
-                    .iter()
-                    .map(|row| (row[0] * row[0] + row[1] * row[1]).sqrt())
-                    .collect();
+                let meters = uvw_rows.iter().map(|row| row[0].hypot(row[1])).collect();
                 fields.insert(
                     "uvdist".into(),
                     Value::Array(ArrayValue::Float64(vector(meters))),
@@ -1013,10 +1027,11 @@ impl<'a> VisibilityRead<'a> {
             {
                 // The CASA visibility iterator uses FLOAT_DATA for observed
                 // products whenever that column exists.
-                if float_cells.is_none() {
-                    float_cells = Some(self.raw_matrix_cells("FLOAT_DATA", false)?);
-                }
-                self.observed_float(float_cells.as_ref().expect("FLOAT_DATA was read"))?
+                let cached = match &mut float_cells {
+                    Some(cells) => cells,
+                    slot @ None => slot.insert(self.raw_matrix_cells("FLOAT_DATA", false)?),
+                };
+                self.observed_float(cached)?
             } else {
                 self.matrix_cells(source, only_raw && !reduce && convert.is_none())?
             };
@@ -1134,24 +1149,24 @@ impl<'a> VisibilityRead<'a> {
         grid: Option<&'grid BaselineGrid>,
         convert: Option<&VisibilityPolarization>,
     ) -> MsResult<ArrayValue> {
-        if reduction.is_none() {
-            let flags = self.matrix_cells("FLAG", false)?;
-            let weights = if self.legacy {
-                self.gather_correlations(self.raw_vector_cells("WEIGHT")?)?
-            } else {
-                self.vector_cells("WEIGHT")?
-            };
-            let (flags, weights) = if let Some(polarization) = convert {
-                polarization.averaging_inputs(flags, weights, self.polarization_ids()?)?
-            } else {
-                (flags, weights)
-            };
-            *reduction = Some(RowAverage::new(flags, weights, grid)?);
-        }
-        reduction
-            .as_mut()
-            .expect("averaging input exists")
-            .reduce(values)
+        let average = match reduction {
+            Some(average) => average,
+            slot @ None => {
+                let flags = self.matrix_cells("FLAG", false)?;
+                let weights = if self.legacy {
+                    self.gather_correlations(self.raw_vector_cells("WEIGHT")?)?
+                } else {
+                    self.vector_cells("WEIGHT")?
+                };
+                let (flags, weights) = if let Some(polarization) = convert {
+                    polarization.averaging_inputs(flags, weights, self.polarization_ids()?)?
+                } else {
+                    (flags, weights)
+                };
+                slot.insert(RowAverage::new(flags, weights, grid)?)
+            }
+        };
+        average.reduce(values)
     }
 
     fn legacy_flags(&self) -> MsResult<ArrayD<bool>> {
@@ -1428,9 +1443,13 @@ fn pack_cells(column: TableColumn<'_>, rows: &[usize]) -> MsResult<ArrayValue> {
     }
     let mut shape = cell_shape.to_vec();
     shape.push(cells.len());
+    let total = baseline_axis::element_count(&shape)?;
     macro_rules! stack {
         ($variant:ident) => {{
-            let mut values = Vec::with_capacity(shape.iter().product());
+            let mut values = Vec::new();
+            values
+                .try_reserve_exact(total)
+                .map_err(|_| input(format!("cannot allocate array column {name}")))?;
             for cell in cells {
                 let ArrayValue::$variant(cell) = cell else {
                     return Err(input(format!(

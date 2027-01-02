@@ -214,6 +214,7 @@ pub enum FlagCmdOutcome {
 /// opened, `unapply` is used with `List`/`Xml` or on a Calibration table, or
 /// table/file I/O fails.
 pub fn flag_cmd(options: &FlagCmdOptions) -> Result<FlagCmdOutcome, FlaggingError> {
+    check_cancelled(options.cancellation.as_ref())?;
     if options.vis.as_os_str().is_empty() || !options.vis.exists() {
         return Err(FlaggingError::MutateFlags {
             path: options.vis.display().to_string(),
@@ -239,20 +240,28 @@ pub fn flag_cmd(options: &FlagCmdOptions) -> Result<FlagCmdOutcome, FlaggingErro
             "Unsupported inpmode for cal tables".to_owned(),
         ));
     }
-    if is_cal
-        && matches!(options.inpmode, FlagCmdInputMode::Table)
-        && options
+    if is_cal && matches!(options.inpmode, FlagCmdInputMode::Table) {
+        let Some(inp) = options
             .inpfile_path
-            .as_ref()
-            .is_none_or(|p| p.as_os_str().is_empty())
-    {
-        return Err(FlaggingError::InvalidFlagCmd(
-            "inpmode='table' needs an MS as inpfile".to_owned(),
-        ));
+            .as_deref()
+            .filter(|p| !p.as_os_str().is_empty())
+        else {
+            return Err(FlaggingError::InvalidFlagCmd(
+                "inpmode='table' needs an MS as inpfile".to_owned(),
+            ));
+        };
+        if let Ok(inp_tab) = casa_tables::Table::open(casa_tables::TableOptions::new(inp))
+            && inp_tab.info().table_type == "Calibration"
+        {
+            return Err(FlaggingError::InvalidFlagCmd(
+                "inpmode='table' needs an MS as inpfile, not a cal table".to_owned(),
+            ));
+        }
     }
 
     if options.action == FlagCmdAction::Clear {
         drop(main);
+        check_cancelled(options.cancellation.as_ref())?;
         if options.clearall {
             table::clear_flag_cmd_table(&options.vis, &options.rowlist)?;
         } else {
@@ -271,11 +280,35 @@ pub fn flag_cmd(options: &FlagCmdOptions) -> Result<FlagCmdOutcome, FlaggingErro
         )));
     }
 
-    let saving_to_table = options.savepars
-        && options
-            .outfile
-            .as_ref()
-            .is_none_or(|p| p.as_os_str().is_empty());
+    let outfile_path = options
+        .outfile
+        .as_deref()
+        .filter(|p| !p.as_os_str().is_empty());
+    let saving_to_table = options.savepars && outfile_path.is_none();
+    if is_cal
+        && saving_to_table
+        && matches!(options.action, FlagCmdAction::Apply | FlagCmdAction::List)
+    {
+        return Err(FlaggingError::InvalidFlagCmd(
+            "Saving parameters to FLAG_CMD table is not supported for cal tables; specify outfile"
+                .to_owned(),
+        ));
+    }
+    if options.savepars
+        && matches!(
+            options.action,
+            FlagCmdAction::Apply | FlagCmdAction::Unapply | FlagCmdAction::List
+        )
+        && let Some(out) = outfile_path
+        && !options.overwrite
+        && out.exists()
+    {
+        return Err(FlaggingError::InvalidFlagCmd(format!(
+            "You have set overwrite to False. Remove {} before saving the flag commands",
+            out.display()
+        )));
+    }
+
     let needs_time_bounds = options.action == FlagCmdAction::Plot
         || (options.inpmode == FlagCmdInputMode::List
             && (options.action == FlagCmdAction::Extract || saving_to_table));
@@ -295,12 +328,7 @@ pub fn flag_cmd(options: &FlagCmdOptions) -> Result<FlagCmdOutcome, FlaggingErro
                 .as_deref()
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or(&options.vis);
-            let use_applied = if is_cal && !options.useapplied && options.inpfile_path.is_some() {
-                false
-            } else {
-                options.useapplied
-            };
-            table::read_flag_cmd_table(source_ms, &options.tablerows, use_applied, &reasons)?
+            table::read_flag_cmd_table(source_ms, &options.tablerows, options.useapplied, &reasons)?
         }
         FlagCmdInputMode::List => parser::parse_flag_cmd_list(
             &options.inpfile_list,
@@ -326,6 +354,7 @@ pub fn flag_cmd(options: &FlagCmdOptions) -> Result<FlagCmdOutcome, FlaggingErro
         });
     }
 
+    check_cancelled(options.cancellation.as_ref())?;
     match options.action {
         FlagCmdAction::Extract => Ok(FlagCmdOutcome::Extracted(entries)),
         FlagCmdAction::Plot => {
@@ -348,11 +377,7 @@ pub fn flag_cmd(options: &FlagCmdOptions) -> Result<FlagCmdOutcome, FlaggingErro
                         .inpfile_path
                         .as_ref()
                         .is_none_or(|p| p.as_os_str().is_empty());
-                let has_outfile = options
-                    .outfile
-                    .as_ref()
-                    .is_some_and(|p| !p.as_os_str().is_empty());
-                if has_outfile || !internal_table {
+                if outfile_path.is_some() || !internal_table {
                     save_entries(options, &entries, false)?;
                 }
             }
@@ -406,18 +431,7 @@ fn execute_flag_cmd_entries(
                 Some(FlagCmdParam::Bool(true))
             );
             let tavg = matches!(entry.params.get("timeavg"), Some(FlagCmdParam::Bool(true)));
-            let mode_str = match req.mode {
-                FlagDataMode::Clip => "clip",
-                FlagDataMode::Tfcrop => "tfcrop",
-                FlagDataMode::Rflag => "rflag",
-                FlagDataMode::Extend => "extend",
-                FlagDataMode::Antint => "antint",
-                FlagDataMode::Quack => "quack",
-                FlagDataMode::Elevation => "elevation",
-                FlagDataMode::Shadow => "shadow",
-                FlagDataMode::Summary => "display",
-                FlagDataMode::Manual => "manual",
-            };
+            let mode_str = averaging_mode_name(entry, req.mode);
             averaging_configs.push((mode_str, cavg, tavg));
         }
         requests.push(req);
@@ -428,13 +442,14 @@ fn execute_flag_cmd_entries(
         validate_ms_flag_averaging(averaging_configs.into_iter())?;
     }
 
+    check_cancelled(options.cancellation.as_ref())?;
     if options.flagbackup {
         let _ = save_next_casa_flag_backup(&ms, "flagcmd")?;
     }
     let local_selection = entries.len() > 1;
     let reports = if is_cal {
         let mut ms_owned = ms;
-        calibration::run_program(
+        let res = calibration::run_program(
             &mut ms_owned,
             &requests,
             calibration::ProgramOptions {
@@ -443,7 +458,9 @@ fn execute_flag_cmd_entries(
                 local_selection,
                 selected_rows: None,
             },
-        )?
+        )?;
+        drop(ms_owned);
+        res
     } else {
         flagdata_ms_program(ms, &requests, true, local_selection, None)?
     };
@@ -470,6 +487,31 @@ fn execute_flag_cmd_entries(
         commands: entries.len(),
         reports,
     })
+}
+
+fn averaging_mode_name(entry: &FlagCmdEntry, mode: FlagDataMode) -> &'static str {
+    match mode {
+        FlagDataMode::Clip => "clip",
+        FlagDataMode::Tfcrop => "tfcrop",
+        FlagDataMode::Rflag => "rflag",
+        FlagDataMode::Extend => "extend",
+        FlagDataMode::Antint => "antint",
+        FlagDataMode::Quack => "quack",
+        FlagDataMode::Elevation => "elevation",
+        FlagDataMode::Shadow => "shadow",
+        FlagDataMode::Summary => {
+            let raw = match entry.params.get("mode") {
+                Some(FlagCmdParam::String(m)) => m.as_str(),
+                _ => entry.mode.as_str(),
+            };
+            if raw == "display" {
+                "display"
+            } else {
+                "summary"
+            }
+        }
+        FlagDataMode::Manual => "manual",
+    }
 }
 
 fn save_entries(
@@ -522,11 +564,14 @@ fn build_plot_data(
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("flagcmd");
-        let ext = base.extension().and_then(|s| s.to_str()).unwrap_or("png");
+        let ext = base.extension().and_then(|s| s.to_str());
         let parent = base.parent();
         (1..=pages)
             .map(|page| {
-                let name = format!("{stem}-{page:03}.{ext}");
+                let name = match ext {
+                    Some(ext) if !ext.is_empty() => format!("{stem}-{page:03}.{ext}"),
+                    _ => format!("{stem}-{page:03}"),
+                };
                 match parent {
                     Some(dir) if !dir.as_os_str().is_empty() => dir.join(name),
                     _ => PathBuf::from(name),
@@ -557,8 +602,10 @@ fn ms_time_bounds_from_table(
         && let Some(casa_tables::RequiredScalarColumnValues::Float64(times)) = cols.remove("TIME")
     {
         for t in times {
-            min_t = min_t.min(t);
-            max_t = max_t.max(t);
+            if t.is_finite() {
+                min_t = min_t.min(t);
+                max_t = max_t.max(t);
+            }
         }
     } else {
         let values = table
@@ -569,7 +616,9 @@ fn ms_time_bounds_from_table(
                 reason: format!("read TIME: {source}"),
             })?;
         for cell in values.into_iter().flatten() {
-            if let casa_core::ScalarValue::Float64(t) = cell {
+            if let casa_core::ScalarValue::Float64(t) = cell
+                && t.is_finite()
+            {
                 min_t = min_t.min(t);
                 max_t = max_t.max(t);
             }
@@ -602,4 +651,38 @@ fn normalized_reasons(reasons: &[String]) -> Vec<String> {
 
 fn display_ms_path_or(path: &std::path::Path) -> String {
     path.display().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flag_cmd_honors_cancellation_upfront() {
+        let cancel = Cancellation::new();
+        cancel.cancel();
+        let err = flag_cmd(&FlagCmdOptions {
+            vis: PathBuf::from("/nonexistent/test.ms"),
+            cancellation: Some(cancel),
+            ..FlagCmdOptions::default()
+        })
+        .unwrap_err();
+        assert!(matches!(err, FlaggingError::Interrupted), "{err:?}");
+    }
+
+    #[test]
+    fn averaging_mode_name_distinguishes_summary_from_display() {
+        let summary_entry =
+            parser::parse_single_command_line(0, "mode='summary'", 0.0, 0.0).unwrap();
+        let display_entry =
+            parser::parse_single_command_line(0, "mode='display'", 0.0, 0.0).unwrap();
+        assert_eq!(
+            averaging_mode_name(&summary_entry, FlagDataMode::Summary),
+            "summary"
+        );
+        assert_eq!(
+            averaging_mode_name(&display_entry, FlagDataMode::Summary),
+            "display"
+        );
+    }
 }

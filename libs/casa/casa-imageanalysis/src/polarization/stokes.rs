@@ -3,10 +3,11 @@
 //! Stokes extraction, linear/total polarized products, complex polarization,
 //! and synthetic `imagepoltestimage` generation.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use casa_coordinates::{
-    Coordinate, CoordinateModel, CoordinateSystem, CoordinateType, DirectionCoordinate, Projection,
+    CoordinateModel, CoordinateSystem, CoordinateType, DirectionCoordinate, Projection,
     ProjectionType, SpectralCoordinate, StokesCoordinate, StokesType,
 };
 use casa_core::ArrayD;
@@ -17,9 +18,11 @@ use ndarray::{IxDyn, ShapeBuilder, Zip};
 use num_complex::Complex32;
 use rayon::prelude::*;
 
+use super::cache::{PolSource, precheck_stokes_beams, precheck_total_pol_beams};
+use super::sigma::{normalize_clip, resolve_sigma};
 use crate::tool::{ImageHandle, Storage};
 use crate::with_image_storage as with_storage;
-use casa_images::{ImageBeamSet, ImageError, ImageInfo};
+use casa_images::{ImageBeamSet, ImageError, ImageInfo, ImagePixel};
 
 pub(super) const SPEED_OF_LIGHT_M_S: f64 = 299_792_458.0;
 
@@ -91,6 +94,31 @@ pub(super) fn stokes_axis_and_types(
     Ok((coord_idx, pixel_axis, stokes.stokes().to_vec()))
 }
 
+/// Validate that a coordinate system has a usable Stokes axis for `imagepol`.
+pub(super) fn validate_stokes_for_imagepol(coords: &CoordinateSystem) -> Result<(), ImageError> {
+    let (_, _, types) = stokes_axis_and_types(coords)?;
+    let _ = total_pol_presence(&types)?;
+    Ok(())
+}
+
+/// Return `(has_q_and_u, has_v)` or error if Stokes has only one of Q/U or none of Q/U/V.
+pub(super) fn total_pol_presence(types: &[StokesType]) -> Result<(bool, bool), ImageError> {
+    let has_q = types.contains(&StokesType::Q);
+    let has_u = types.contains(&StokesType::U);
+    let has_v = types.contains(&StokesType::V);
+    if has_q ^ has_u {
+        return Err(ImageError::InvalidMetadata(
+            "This Stokes coordinate has only one of Q and U. This is not useful".into(),
+        ));
+    }
+    if !has_q && !has_v {
+        return Err(ImageError::InvalidMetadata(
+            "This image has no Stokes Q, U, nor V. This is not useful".into(),
+        ));
+    }
+    Ok((has_q && has_u, has_v))
+}
+
 /// Verify that all required Stokes planes have identical restoring beams per channel.
 pub(super) fn check_beams_equal_across_stokes(
     info: &ImageInfo,
@@ -103,10 +131,15 @@ pub(super) fn check_beams_equal_across_stokes(
     let Some(&first_s) = stokes_indices.first() else {
         return Ok(());
     };
+    if stokes_indices.iter().any(|&s| s >= beams.n_stokes()) {
+        return Err(ImageError::InvalidMetadata(
+            "beam set Stokes dimension is smaller than required Stokes index".into(),
+        ));
+    }
     for chan in 0..beams.n_channels() {
         let ref_beam = beams.beam(chan, first_s);
         for &s in &stokes_indices[1..] {
-            if s < beams.n_stokes() && beams.beam(chan, s) != ref_beam {
+            if beams.beam(chan, s) != ref_beam {
                 return Err(ImageError::InvalidMetadata(
                     "This image has different beams for the different Stokes planes".into(),
                 ));
@@ -116,17 +149,55 @@ pub(super) fn check_beams_equal_across_stokes(
     Ok(())
 }
 
-pub(super) fn single_stokes_image_info(info: &ImageInfo, stokes_pos: usize) -> ImageInfo {
+pub(super) fn single_stokes_image_info(
+    info: &ImageInfo,
+    stokes_pos: usize,
+) -> Result<ImageInfo, ImageError> {
     let mut out = info.clone();
     if out.beam_set.is_multi() {
-        let nchan = out.beam_set.n_channels();
-        let mut grid = Vec::with_capacity(nchan);
-        for c in 0..nchan {
-            grid.push(vec![*out.beam_set.beam(c, stokes_pos)]);
-        }
-        out.beam_set = ImageBeamSet::from_grid(grid);
+        let channels: Vec<usize> = (0..out.beam_set.n_channels()).collect();
+        let stokes_sel = [if out.beam_set.n_stokes() == 1 {
+            0
+        } else {
+            stokes_pos
+        }];
+        out.beam_set = out.beam_set.subset(&channels, &stokes_sel)?;
     }
-    out
+    Ok(out)
+}
+
+pub(super) fn subset_single_stokes_image_info(
+    info: &ImageInfo,
+    coords: &CoordinateSystem,
+    start: &[usize],
+    count: &[usize],
+    stride: &[usize],
+    stokes_pos: usize,
+) -> Result<ImageInfo, ImageError> {
+    let mut out = info.clone();
+    if !out.beam_set.is_multi() {
+        return Ok(out);
+    }
+    let nchan = out.beam_set.n_channels();
+    let channels: Vec<usize> = if nchan > 1
+        && let Some(spec_idx) = coords.find_coordinate(CoordinateType::Spectral)
+        && let Some(Some(spec_axis)) = coords
+            .coordinate_pixel_axes(spec_idx)
+            .and_then(|axes| axes.first().copied())
+    {
+        (0..count[spec_axis])
+            .map(|k| start[spec_axis] + k * stride[spec_axis])
+            .collect()
+    } else {
+        (0..nchan).collect()
+    };
+    let stokes_sel = [if out.beam_set.n_stokes() == 1 {
+        0
+    } else {
+        stokes_pos
+    }];
+    out.beam_set = out.beam_set.subset(&channels, &stokes_sel)?;
+    Ok(out)
 }
 
 pub(super) fn replace_stokes_label(
@@ -136,6 +207,13 @@ pub(super) fn replace_stokes_label(
     let (coord_idx, _, _) = stokes_axis_and_types(coords)?;
     coords.replace_coordinate(coord_idx, StokesCoordinate::new(vec![stokes_type]));
     Ok(())
+}
+
+pub(super) fn same_contiguous_layout<A, B>(a: &ArrayD<A>, b: &ArrayD<B>) -> bool {
+    a.shape() == b.shape()
+        && a.strides() == b.strides()
+        && a.as_slice_memory_order().is_some()
+        && b.as_slice_memory_order().is_some()
 }
 
 fn is_fortran_contiguous<T>(arr: &ArrayD<T>) -> bool {
@@ -186,6 +264,69 @@ pub(super) fn handle_image_info(handle: &ImageHandle) -> Result<ImageInfo, Image
     }
 }
 
+fn normalized_path_key(path: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
+    }
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(path)
+    } else {
+        path.to_path_buf()
+    };
+    if let (Some(parent), Some(name)) = (abs.parent(), abs.file_name())
+        && let Ok(canon_parent) = std::fs::canonicalize(parent)
+    {
+        return canon_parent.join(name);
+    }
+    abs
+}
+
+pub(super) fn ensure_output_paths_valid(
+    outputs: &[&Path],
+    inputs: &[&Path],
+) -> Result<(), ImageError> {
+    let input_keys: Vec<PathBuf> = inputs
+        .iter()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| normalized_path_key(p))
+        .collect();
+    let mut output_keys: Vec<PathBuf> = Vec::with_capacity(outputs.len());
+    for out in outputs {
+        if out.as_os_str().is_empty() {
+            continue;
+        }
+        let key = normalized_path_key(out);
+        if input_keys.iter().any(|inp| inp == &key) {
+            return Err(ImageError::InvalidMetadata(format!(
+                "output path {} cannot overwrite an open input image",
+                out.display()
+            )));
+        }
+        if output_keys.iter().any(|prev| prev == &key) {
+            return Err(ImageError::InvalidMetadata(format!(
+                "duplicate output image path {}",
+                out.display()
+            )));
+        }
+        output_keys.push(key);
+    }
+    Ok(())
+}
+
+fn remove_existing_destination(path: &Path) -> Result<(), ImageError> {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return Ok(());
+    };
+    let result = if meta.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    };
+    result.map_err(|e| ImageError::Io(format!("{}: {e}", path.display())))
+}
+
 fn has_any_false(mask: &ArrayD<bool>) -> bool {
     match mask.as_slice_memory_order() {
         Some(slice) => slice.par_iter().any(|&v| !v),
@@ -193,23 +334,19 @@ fn has_any_false(mask: &ArrayD<bool>) -> bool {
     }
 }
 
-pub(super) fn finalize_f32_product(
-    data: ArrayD<f32>,
+fn finalize_storage_product<T: ImagePixel>(
+    data: ArrayD<T>,
     mask: Option<ArrayD<bool>>,
     coords: CoordinateSystem,
     units: &str,
     info: &ImageInfo,
-    outfile: Option<&Path>,
-) -> Result<ImageHandle, ImageError> {
+    dest: Option<&Path>,
+) -> Result<Storage<T>, ImageError> {
     let shape = data.shape().to_vec();
-    let dest = outfile.filter(|p| !p.as_os_str().is_empty());
-    if let Some(path) = dest
-        && path.exists()
-    {
-        std::fs::remove_dir_all(path)
-            .map_err(|e| ImageError::Io(format!("{}: {e}", path.display())))?;
+    if let Some(path) = dest {
+        remove_existing_destination(path)?;
     }
-    let mut storage = Storage::<f32>::create(shape, coords, dest, Some(&data))?;
+    let mut storage = Storage::<T>::create(shape, coords, dest, Some(&data))?;
     if let Some(m) = mask
         && has_any_false(&m)
     {
@@ -225,7 +362,19 @@ pub(super) fn finalize_f32_product(
         Ok::<_, ImageError>(())
     })?;
     storage.save()?;
-    Ok(ImageHandle::Float(storage))
+    Ok(storage)
+}
+
+pub(super) fn finalize_f32_product(
+    data: ArrayD<f32>,
+    mask: Option<ArrayD<bool>>,
+    coords: CoordinateSystem,
+    units: &str,
+    info: &ImageInfo,
+    outfile: Option<&Path>,
+) -> Result<ImageHandle, ImageError> {
+    let dest = outfile.filter(|p| !p.as_os_str().is_empty());
+    finalize_storage_product(data, mask, coords, units, info, dest).map(ImageHandle::Float)
 }
 
 pub(super) fn finalize_c32_product(
@@ -241,27 +390,7 @@ pub(super) fn finalize_c32_product(
             "outfile must be specified for complex image product".into(),
         ));
     }
-    if outfile.exists() {
-        std::fs::remove_dir_all(outfile)
-            .map_err(|e| ImageError::Io(format!("{}: {e}", outfile.display())))?;
-    }
-    let shape = data.shape().to_vec();
-    let mut storage = Storage::<Complex32>::create(shape, coords, Some(outfile), Some(&data))?;
-    if let Some(m) = mask
-        && has_any_false(&m)
-    {
-        with_storage!(&mut storage, img => {
-            img.make_mask("mask0", true, true)?;
-            img.put_mask("mask0", &m)?;
-            Ok::<_, ImageError>(())
-        })?;
-    }
-    with_storage!(&mut storage, img => {
-        img.set_units(units)?;
-        img.set_image_info(info)?;
-        Ok::<_, ImageError>(())
-    })?;
-    storage.save()
+    finalize_storage_product(data, mask, coords, units, info, Some(outfile)).map(|_| ())
 }
 
 pub(super) fn combine_masks(
@@ -270,8 +399,9 @@ pub(super) fn combine_masks(
 ) -> Option<ArrayD<bool>> {
     match (a, b) {
         (Some(mut m1), Some(m2)) => {
-            if let (Some(s1), Some(s2)) =
-                (m1.as_slice_memory_order_mut(), m2.as_slice_memory_order())
+            if same_contiguous_layout(&m1, &m2)
+                && let (Some(s1), Some(s2)) =
+                    (m1.as_slice_memory_order_mut(), m2.as_slice_memory_order())
             {
                 s1.par_iter_mut().zip(s2.par_iter()).for_each(|(x, &y)| {
                     *x &= y;
@@ -288,160 +418,131 @@ pub(super) fn combine_masks(
 pub(super) fn combine_opt_masks(masks: &[Option<&ArrayD<bool>>]) -> Option<ArrayD<bool>> {
     let mut present = masks.iter().flatten().copied();
     let first = present.next()?;
-    let mut out = first.clone();
-    let out_s = out.as_slice_memory_order_mut().expect("contiguous");
+    let mut out = into_fortran_array(first.clone());
     for m in present {
-        let ms = m.as_slice_memory_order().expect("contiguous");
-        out_s.par_iter_mut().zip(ms.par_iter()).for_each(|(a, &b)| {
-            *a &= b;
-        });
+        if same_contiguous_layout(&out, m)
+            && let (Some(out_s), Some(ms)) =
+                (out.as_slice_memory_order_mut(), m.as_slice_memory_order())
+        {
+            out_s.par_iter_mut().zip(ms.par_iter()).for_each(|(a, &b)| {
+                *a &= b;
+            });
+        } else {
+            Zip::from(&mut out).and(m).for_each(|a, &b| *a &= b);
+        }
     }
     Some(out)
 }
 
+pub(super) fn check_source_outfile(
+    source: &PolSource<'_>,
+    outfile: Option<&Path>,
+) -> Result<(), ImageError> {
+    if let (Some(out), Some(inp)) = (outfile, source.handle.path()) {
+        ensure_output_paths_valid(&[out], &[inp])?;
+    }
+    Ok(())
+}
+
 /// Linearly polarized intensity `sqrt(Q^2 + U^2)` (optionally Ricean-debiased with `sigma`).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn compute_linpolint(
-    source: &super::cache::PolSource<'_>,
+    source: &PolSource<'_>,
     debias: bool,
+    clip: f64,
     sigma: f64,
     region: Option<&str>,
     mask_expr: Option<&str>,
     stretch: bool,
     outfile: Option<&Path>,
 ) -> Result<ImageHandle, ImageError> {
+    check_source_outfile(source, outfile)?;
+    if debias {
+        normalize_clip(clip)?;
+    }
     let has_region = region.is_some_and(|r| !r.trim().is_empty());
     if !has_region {
-        super::cache::precheck_stokes_beams(source, &[PolComponent::Q, PolComponent::U])?;
+        precheck_stokes_beams(source, &[PolComponent::Q, PolComponent::U])?;
         source.warm_planes(&[PolComponent::Q, PolComponent::U])?;
     }
     let (q, mut coords, units, info) =
         source.get_plane(PolComponent::Q, region, mask_expr, stretch)?;
-    let (u, _, _, _) = source.get_plane(PolComponent::U, region, mask_expr, stretch)?;
-    if has_region {
-        check_beams_equal_across_stokes(
-            &source.info()?,
-            &[q.stokes_idx_in_source, u.stokes_idx_in_source],
-        )?;
+    let (u, _, _, u_info) = source.get_plane(PolComponent::U, region, mask_expr, stretch)?;
+    if has_region && !info.beam_set.equivalent(&u_info.beam_set) {
+        return Err(ImageError::InvalidMetadata(
+            "This image has different beams for the different Stokes planes".into(),
+        ));
     }
+    let sig = if debias {
+        resolve_sigma(source, clip, sigma)?
+    } else {
+        0.0
+    };
     replace_stokes_label(&mut coords, StokesType::Plinear)?;
-    let (out, mask) = eval_linpolint(&q, &u, debias, sigma);
+    let (out, mask) = eval_polint(Some(&q), Some(&u), None, debias, sig);
     finalize_f32_product(out, mask, coords, &units, &info, outfile)
 }
 
-fn eval_linpolint(
-    q: &ExtractedStokes,
-    u: &ExtractedStokes,
-    debias: bool,
-    sigma: f64,
-) -> (ArrayD<f32>, Option<ArrayD<bool>>) {
-    let sigma2 = if debias { (sigma * sigma) as f32 } else { 0.0 };
-    let q_s = q.data.as_slice_memory_order().expect("contiguous");
-    let u_s = u.data.as_slice_memory_order().expect("contiguous");
-    let mut out = ArrayD::<f32>::zeros(IxDyn(q.data.shape()).f());
-    let out_s = out.as_slice_memory_order_mut().expect("contiguous");
-    let base_mask = combine_opt_masks(&[q.mask.as_ref(), u.mask.as_ref()]);
-    if !debias && base_mask.is_none() {
-        out_s
-            .par_iter_mut()
-            .zip(q_s.par_iter())
-            .zip(u_s.par_iter())
-            .for_each(|((dst, &qv), &uv)| {
-                *dst = (qv * qv + uv * uv).sqrt();
-            });
-        return (out, None);
-    }
-    let mut mask = base_mask.unwrap_or_else(|| ArrayD::from_elem(IxDyn(q.data.shape()).f(), true));
-    let m_s = mask.as_slice_memory_order_mut().expect("contiguous");
-    (0..q_s.len())
-        .into_par_iter()
-        .zip(out_s.par_iter_mut())
-        .zip(m_s.par_iter_mut())
-        .for_each(|((idx, dst), ok)| {
-            if !*ok {
-                *dst = 0.0;
-                return;
-            }
-            let p2 = q_s[idx] * q_s[idx] + u_s[idx] * u_s[idx];
-            if debias {
-                let d2 = p2 - sigma2;
-                if d2 > 0.0 {
-                    *dst = d2.sqrt();
-                } else {
-                    *dst = 0.0;
-                    *ok = false;
-                }
-            } else {
-                *dst = p2.sqrt();
-            }
-        });
-    (out, Some(mask))
-}
-
-/// Total polarized intensity `sqrt(Q^2 + U^2 + V^2)` (or `sqrt(Q^2 + U^2)` if V absent).
-pub(super) fn compute_totpolint(
-    source: &super::cache::PolSource<'_>,
-    debias: bool,
-    sigma: f64,
-    region: Option<&str>,
-    mask_expr: Option<&str>,
-    stretch: bool,
-    outfile: Option<&Path>,
-) -> Result<ImageHandle, ImageError> {
-    let has_region = region.is_some_and(|r| !r.trim().is_empty());
-    if !has_region {
-        super::cache::precheck_stokes_beams_with_optional_v(
-            source,
-            &[PolComponent::Q, PolComponent::U],
-        )?;
-        source.warm_planes(&[PolComponent::Q, PolComponent::U, PolComponent::V])?;
-    }
-    let (q, mut coords, units, info) =
-        source.get_plane(PolComponent::Q, region, mask_expr, stretch)?;
-    let (u, _, _, _) = source.get_plane(PolComponent::U, region, mask_expr, stretch)?;
-    let v_opt = source
-        .get_plane(PolComponent::V, region, mask_expr, stretch)
-        .ok();
-    if has_region {
-        let mut indices = vec![q.stokes_idx_in_source, u.stokes_idx_in_source];
-        if let Some((v, _, _, _)) = &v_opt {
-            indices.push(v.stokes_idx_in_source);
-        }
-        check_beams_equal_across_stokes(&source.info()?, &indices)?;
-    }
-    replace_stokes_label(&mut coords, StokesType::Ptotal)?;
-    let v_ref = v_opt.as_ref().map(|(v, _, _, _)| v.as_ref());
-    let (out, mask) = eval_totpolint(&q, &u, v_ref, debias, sigma);
-    finalize_f32_product(out, mask, coords, &units, &info, outfile)
-}
-
-fn eval_totpolint(
-    q: &ExtractedStokes,
-    u: &ExtractedStokes,
+fn eval_polint(
+    q: Option<&ExtractedStokes>,
+    u: Option<&ExtractedStokes>,
     v: Option<&ExtractedStokes>,
     debias: bool,
     sigma: f64,
 ) -> (ArrayD<f32>, Option<ArrayD<bool>>) {
-    let sigma2 = if debias { (sigma * sigma) as f32 } else { 0.0 };
-    let q_s = q.data.as_slice_memory_order().expect("contiguous");
-    let u_s = u.data.as_slice_memory_order().expect("contiguous");
-    let v_s = v.map(|vp| vp.data.as_slice_memory_order().expect("contiguous"));
-    let mut out = ArrayD::<f32>::zeros(IxDyn(q.data.shape()).f());
+    let shape = q.or(u).or(v).expect("at least one plane").data.shape();
+    let q_s = q.map(|p| p.data.as_slice_memory_order().expect("contiguous"));
+    let u_s = u.map(|p| p.data.as_slice_memory_order().expect("contiguous"));
+    let v_s = v.map(|p| p.data.as_slice_memory_order().expect("contiguous"));
+    let len = q_s.or(u_s).or(v_s).expect("at least one slice").len();
+    let mut out = ArrayD::<f32>::zeros(IxDyn(shape).f());
     let out_s = out.as_slice_memory_order_mut().expect("contiguous");
     let base_mask = combine_opt_masks(&[
-        q.mask.as_ref(),
-        u.mask.as_ref(),
-        v.and_then(|vp| vp.mask.as_ref()),
+        q.and_then(|p| p.mask.as_ref()),
+        u.and_then(|p| p.mask.as_ref()),
+        v.and_then(|p| p.mask.as_ref()),
     ]);
+    let pixel_p2 = |idx: usize| -> Option<f64> {
+        let mut p2 = 0.0_f64;
+        for slice in [q_s, u_s, v_s].into_iter().flatten() {
+            let val = slice[idx];
+            if !val.is_finite() {
+                return None;
+            }
+            let x = f64::from(val);
+            p2 += x * x;
+        }
+        p2.is_finite().then_some(p2)
+    };
     if !debias && base_mask.is_none() {
+        let any_invalid = AtomicBool::new(false);
         out_s.par_iter_mut().enumerate().for_each(|(idx, dst)| {
-            let vv = v_s.map_or(0.0, |vs| vs[idx]);
-            *dst = (q_s[idx] * q_s[idx] + u_s[idx] * u_s[idx] + vv * vv).sqrt();
+            if let Some(val) = pixel_p2(idx)
+                .map(|p2| p2.sqrt() as f32)
+                .filter(|v| v.is_finite())
+            {
+                *dst = val;
+            } else {
+                *dst = 0.0;
+                any_invalid.store(true, Ordering::Relaxed);
+            }
         });
-        return (out, None);
+        if !any_invalid.load(Ordering::Relaxed) {
+            return (out, None);
+        }
+        let mut mask = ArrayD::from_elem(IxDyn(shape).f(), true);
+        let m_s = mask.as_slice_memory_order_mut().expect("contiguous");
+        m_s.par_iter_mut().enumerate().for_each(|(idx, ok)| {
+            *ok = pixel_p2(idx)
+                .map(|p2| p2.sqrt() as f32)
+                .is_some_and(f32::is_finite);
+        });
+        return (out, Some(mask));
     }
-    let mut mask = base_mask.unwrap_or_else(|| ArrayD::from_elem(IxDyn(q.data.shape()).f(), true));
+    let sigma2 = if debias { sigma * sigma } else { 0.0 };
+    let mut mask = base_mask.unwrap_or_else(|| ArrayD::from_elem(IxDyn(shape).f(), true));
     let m_s = mask.as_slice_memory_order_mut().expect("contiguous");
-    (0..q_s.len())
+    (0..len)
         .into_par_iter()
         .zip(out_s.par_iter_mut())
         .zip(m_s.par_iter_mut())
@@ -450,47 +551,159 @@ fn eval_totpolint(
                 *dst = 0.0;
                 return;
             }
-            let vv = v_s.map_or(0.0, |vs| vs[idx]);
-            let p2 = q_s[idx] * q_s[idx] + u_s[idx] * u_s[idx] + vv * vv;
-            if debias {
+            let Some(p2) = pixel_p2(idx) else {
+                *dst = 0.0;
+                *ok = false;
+                return;
+            };
+            let val = if debias {
                 let d2 = p2 - sigma2;
-                if d2 > 0.0 {
-                    *dst = d2.sqrt();
+                if d2 >= 0.0 {
+                    d2.sqrt() as f32
                 } else {
                     *dst = 0.0;
                     *ok = false;
+                    return;
                 }
             } else {
-                *dst = p2.sqrt();
+                p2.sqrt() as f32
+            };
+            if val.is_finite() {
+                *dst = val;
+            } else {
+                *dst = 0.0;
+                *ok = false;
             }
         });
     (out, Some(mask))
 }
 
-/// Linear polarization position angle `0.5 * atan2(U, Q)` in degrees.
-pub(super) fn compute_linpolposang(
-    source: &super::cache::PolSource<'_>,
+/// Total polarized intensity `sqrt(Q^2 + U^2 + V^2)` (or `sqrt(Q^2 + U^2)` / `|V|` if subset present).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compute_totpolint(
+    source: &PolSource<'_>,
+    debias: bool,
+    clip: f64,
+    sigma: f64,
     region: Option<&str>,
     mask_expr: Option<&str>,
     stretch: bool,
     outfile: Option<&Path>,
 ) -> Result<ImageHandle, ImageError> {
+    check_source_outfile(source, outfile)?;
+    if debias {
+        normalize_clip(clip)?;
+    }
+    let (_, _, types) = stokes_axis_and_types(source.handle.coordinates())?;
+    let (has_qu, has_v) = total_pol_presence(&types)?;
     let has_region = region.is_some_and(|r| !r.trim().is_empty());
     if !has_region {
-        super::cache::precheck_stokes_beams(source, &[PolComponent::Q, PolComponent::U])?;
+        precheck_total_pol_beams(source, false)?;
+        let mut to_warm = Vec::with_capacity(3);
+        if has_qu {
+            to_warm.extend([PolComponent::Q, PolComponent::U]);
+        }
+        if has_v {
+            to_warm.push(PolComponent::V);
+        }
+        source.warm_planes(&to_warm)?;
+    }
+    let q_res = if has_qu {
+        Some(source.get_plane(PolComponent::Q, region, mask_expr, stretch)?)
+    } else {
+        None
+    };
+    let u_res = if has_qu {
+        Some(source.get_plane(PolComponent::U, region, mask_expr, stretch)?)
+    } else {
+        None
+    };
+    let v_res = if has_v {
+        match source.get_plane(PolComponent::V, region, mask_expr, stretch) {
+            Ok(v) => Some(v),
+            Err(_) if has_qu && has_region => None,
+            Err(e) => return Err(e),
+        }
+    } else {
+        None
+    };
+    let (_, mut coords, units, info) = match (&q_res, &v_res) {
+        (Some((_, c, un, inf)), _) => ((), c.clone(), un.clone(), inf.clone()),
+        (None, Some((_, c, un, inf))) => ((), c.clone(), un.clone(), inf.clone()),
+        (None, None) => {
+            return Err(ImageError::InvalidMetadata(
+                "This image has no Stokes Q, U, nor V. This is not useful".into(),
+            ));
+        }
+    };
+    if has_region {
+        let mut infos = Vec::with_capacity(3);
+        if let Some((_, _, _, qi)) = &q_res {
+            infos.push(qi);
+        }
+        if let Some((_, _, _, ui)) = &u_res {
+            infos.push(ui);
+        }
+        if let Some((_, _, _, vi)) = &v_res {
+            infos.push(vi);
+        }
+        if let Some(first) = infos.first()
+            && infos[1..]
+                .iter()
+                .any(|b| !first.beam_set.equivalent(&b.beam_set))
+        {
+            return Err(ImageError::InvalidMetadata(
+                "This image has different beams for the different Stokes planes".into(),
+            ));
+        }
+    }
+    let sig = if debias {
+        resolve_sigma(source, clip, sigma)?
+    } else {
+        0.0
+    };
+    replace_stokes_label(
+        &mut coords,
+        if v_res.is_some() {
+            StokesType::Ptotal
+        } else {
+            StokesType::Plinear
+        },
+    )?;
+    let (out, mask) = eval_polint(
+        q_res.as_ref().map(|(p, _, _, _)| p.as_ref()),
+        u_res.as_ref().map(|(p, _, _, _)| p.as_ref()),
+        v_res.as_ref().map(|(p, _, _, _)| p.as_ref()),
+        debias,
+        sig,
+    );
+    finalize_f32_product(out, mask, coords, &units, &info, outfile)
+}
+
+/// Linear polarization position angle `0.5 * atan2(U, Q)` in degrees.
+pub(super) fn compute_linpolposang(
+    source: &PolSource<'_>,
+    region: Option<&str>,
+    mask_expr: Option<&str>,
+    stretch: bool,
+    outfile: Option<&Path>,
+) -> Result<ImageHandle, ImageError> {
+    check_source_outfile(source, outfile)?;
+    let has_region = region.is_some_and(|r| !r.trim().is_empty());
+    if !has_region {
+        precheck_stokes_beams(source, &[PolComponent::Q, PolComponent::U])?;
         source.warm_planes(&[PolComponent::Q, PolComponent::U])?;
     }
     let (q, mut coords, _, info) = source.get_plane(PolComponent::Q, region, mask_expr, stretch)?;
-    let (u, _, _, _) = source.get_plane(PolComponent::U, region, mask_expr, stretch)?;
-    if has_region {
-        check_beams_equal_across_stokes(
-            &source.info()?,
-            &[q.stokes_idx_in_source, u.stokes_idx_in_source],
-        )?;
+    let (u, _, _, u_info) = source.get_plane(PolComponent::U, region, mask_expr, stretch)?;
+    if has_region && !info.beam_set.equivalent(&u_info.beam_set) {
+        return Err(ImageError::InvalidMetadata(
+            "This image has different beams for the different Stokes planes".into(),
+        ));
     }
     replace_stokes_label(&mut coords, StokesType::Pangle)?;
     let mut out = ArrayD::<f32>::zeros(IxDyn(q.data.shape()).f());
-    let mask = combine_opt_masks(&[q.mask.as_ref(), u.mask.as_ref()]);
+    let base_mask = combine_opt_masks(&[q.mask.as_ref(), u.mask.as_ref()]);
     let mut clean_info = info;
     if clean_info.beam_set.is_multi() {
         clean_info.beam_set = ImageBeamSet::default();
@@ -498,13 +711,50 @@ pub(super) fn compute_linpolposang(
     let q_s = q.data.as_slice_memory_order().expect("contiguous");
     let u_s = u.data.as_slice_memory_order().expect("contiguous");
     let out_s = out.as_slice_memory_order_mut().expect("contiguous");
-    out_s
-        .par_iter_mut()
-        .zip(q_s.par_iter())
-        .zip(u_s.par_iter())
-        .for_each(|((dst, &qv), &uv)| {
-            *dst = (0.5 * f64::from(uv).atan2(f64::from(qv))).to_degrees() as f32;
-        });
+    let mask = if let Some(mut m) = base_mask {
+        let m_s = m.as_slice_memory_order_mut().expect("contiguous");
+        (0..q_s.len())
+            .into_par_iter()
+            .zip(out_s.par_iter_mut())
+            .zip(m_s.par_iter_mut())
+            .for_each(|((idx, dst), ok)| {
+                let (qv, uv) = (q_s[idx], u_s[idx]);
+                if !*ok || !qv.is_finite() || !uv.is_finite() {
+                    *dst = 0.0;
+                    *ok = false;
+                } else {
+                    *dst = (0.5 * f64::from(uv).atan2(f64::from(qv))).to_degrees() as f32;
+                }
+            });
+        Some(m)
+    } else {
+        let any_invalid = AtomicBool::new(false);
+        out_s
+            .par_iter_mut()
+            .zip(q_s.par_iter())
+            .zip(u_s.par_iter())
+            .for_each(|((dst, &qv), &uv)| {
+                if !qv.is_finite() || !uv.is_finite() {
+                    *dst = 0.0;
+                    any_invalid.store(true, Ordering::Relaxed);
+                } else {
+                    *dst = (0.5 * f64::from(uv).atan2(f64::from(qv))).to_degrees() as f32;
+                }
+            });
+        if any_invalid.load(Ordering::Relaxed) {
+            let mut m = ArrayD::from_elem(IxDyn(q.data.shape()).f(), true);
+            let m_s = m.as_slice_memory_order_mut().expect("contiguous");
+            m_s.par_iter_mut()
+                .zip(q_s.par_iter())
+                .zip(u_s.par_iter())
+                .for_each(|((ok, &qv), &uv)| {
+                    *ok = qv.is_finite() && uv.is_finite();
+                });
+            Some(m)
+        } else {
+            None
+        }
+    };
     finalize_f32_product(out, mask, coords, "deg", &clean_info, outfile)
 }
 
@@ -516,37 +766,52 @@ pub(super) type FracPolArrays = (
 );
 
 pub(super) fn eval_frac_pol_arrays(
-    source: &super::cache::PolSource<'_>,
+    source: &PolSource<'_>,
     total: bool,
     debias: bool,
+    clip: f64,
     sigma: f64,
 ) -> Result<FracPolArrays, ImageError> {
-    if total {
-        super::cache::precheck_stokes_beams_with_optional_v(
-            source,
-            &[PolComponent::I, PolComponent::Q, PolComponent::U],
-        )?;
-        source.warm_planes(&[
-            PolComponent::I,
-            PolComponent::Q,
-            PolComponent::U,
-            PolComponent::V,
-        ])?;
-    } else {
-        super::cache::precheck_stokes_beams(
-            source,
-            &[PolComponent::I, PolComponent::Q, PolComponent::U],
-        )?;
-        source.warm_planes(&[PolComponent::I, PolComponent::Q, PolComponent::U])?;
+    if debias {
+        normalize_clip(clip)?;
     }
-    let (q, mut coords, _, info) = source.get_plane(PolComponent::Q, None, None, false)?;
-    let (u, _, _, _) = source.get_plane(PolComponent::U, None, None, false)?;
-    let v_opt = if total {
-        source.get_plane(PolComponent::V, None, None, false).ok()
+    let (_, _, types) = stokes_axis_and_types(source.handle.coordinates())?;
+    let (has_qu, has_v) = if total {
+        precheck_total_pol_beams(source, true)?;
+        total_pol_presence(&types)?
+    } else {
+        precheck_stokes_beams(source, &[PolComponent::I, PolComponent::Q, PolComponent::U])?;
+        (true, false)
+    };
+    let mut to_warm = vec![PolComponent::I];
+    if has_qu {
+        to_warm.extend([PolComponent::Q, PolComponent::U]);
+    }
+    if total && has_v {
+        to_warm.push(PolComponent::V);
+    }
+    source.warm_planes(&to_warm)?;
+    let sig = if debias {
+        resolve_sigma(source, clip, sigma)?
+    } else {
+        0.0
+    };
+    let (i_plane, mut coords, _, _) = source.get_plane(PolComponent::I, None, None, false)?;
+    let q_opt = if has_qu {
+        Some(source.get_plane(PolComponent::Q, None, None, false)?.0)
     } else {
         None
     };
-    let (i_plane, _, _, _) = source.get_plane(PolComponent::I, None, None, false)?;
+    let u_opt = if has_qu {
+        Some(source.get_plane(PolComponent::U, None, None, false)?.0)
+    } else {
+        None
+    };
+    let v_opt = if total && has_v {
+        Some(source.get_plane(PolComponent::V, None, None, false)?.0)
+    } else {
+        None
+    };
     replace_stokes_label(
         &mut coords,
         if total {
@@ -556,39 +821,53 @@ pub(super) fn eval_frac_pol_arrays(
         },
     )?;
 
-    let sigma2 = if debias { (sigma * sigma) as f32 } else { 0.0 };
-    let q_s = q.data.as_slice_memory_order().expect("contiguous");
-    let u_s = u.data.as_slice_memory_order().expect("contiguous");
+    let sigma2 = if debias { sig * sig } else { 0.0 };
+    let q_s = q_opt
+        .as_ref()
+        .map(|p| p.data.as_slice_memory_order().expect("contiguous"));
+    let u_s = u_opt
+        .as_ref()
+        .map(|p| p.data.as_slice_memory_order().expect("contiguous"));
     let v_s = v_opt
         .as_ref()
-        .map(|(v, _, _, _)| v.data.as_slice_memory_order().expect("contiguous"));
+        .map(|p| p.data.as_slice_memory_order().expect("contiguous"));
     let i_s = i_plane.data.as_slice_memory_order().expect("contiguous");
+    let shape = i_plane.data.shape();
     let mut mask = combine_opt_masks(&[
-        q.mask.as_ref(),
-        u.mask.as_ref(),
-        v_opt.as_ref().and_then(|(v, _, _, _)| v.mask.as_ref()),
+        q_opt.as_ref().and_then(|p| p.mask.as_ref()),
+        u_opt.as_ref().and_then(|p| p.mask.as_ref()),
+        v_opt.as_ref().and_then(|p| p.mask.as_ref()),
         i_plane.mask.as_ref(),
     ])
-    .unwrap_or_else(|| ArrayD::from_elem(IxDyn(q.data.shape()).f(), true));
-    let mut out = ArrayD::<f32>::zeros(IxDyn(q.data.shape()).f());
+    .unwrap_or_else(|| ArrayD::from_elem(IxDyn(shape).f(), true));
+    let mut out = ArrayD::<f32>::zeros(IxDyn(shape).f());
     let out_s = out.as_slice_memory_order_mut().expect("contiguous");
     let m_s = mask.as_slice_memory_order_mut().expect("contiguous");
-    (0..q_s.len())
+    (0..i_s.len())
         .into_par_iter()
         .zip(out_s.par_iter_mut())
         .zip(m_s.par_iter_mut())
         .for_each(|((idx, dst), ok)| {
             let iv = i_s[idx];
-            if !*ok || iv == 0.0 {
+            if !*ok || !iv.is_finite() || iv == 0.0 {
                 *dst = 0.0;
                 *ok = false;
                 return;
             }
-            let vv = v_s.map_or(0.0, |vs| vs[idx]);
-            let p2 = q_s[idx] * q_s[idx] + u_s[idx] * u_s[idx] + vv * vv;
+            let mut p2 = 0.0_f64;
+            for slice in [q_s, u_s, v_s].into_iter().flatten() {
+                let val = slice[idx];
+                if !val.is_finite() {
+                    *dst = 0.0;
+                    *ok = false;
+                    return;
+                }
+                let x = f64::from(val);
+                p2 += x * x;
+            }
             let p = if debias {
                 let d2 = p2 - sigma2;
-                if d2 > 0.0 {
+                if d2 >= 0.0 {
                     d2.sqrt()
                 } else {
                     *dst = 0.0;
@@ -598,37 +877,48 @@ pub(super) fn eval_frac_pol_arrays(
             } else {
                 p2.sqrt()
             };
-            *dst = p / iv;
+            let ratio = (p / f64::from(iv)) as f32;
+            if ratio.is_finite() {
+                *dst = ratio;
+            } else {
+                *dst = 0.0;
+                *ok = false;
+            }
         });
-    Ok((out, Some(mask), coords, info))
+    Ok((out, Some(mask), coords, ImageInfo::default()))
 }
 
 /// Fractional linear polarization `linpolint / I` or fractional total polarization `totpolint / I`.
 pub(super) fn compute_frac_pol(
-    source: &super::cache::PolSource<'_>,
+    source: &PolSource<'_>,
     total: bool,
     debias: bool,
+    clip: f64,
     sigma: f64,
     outfile: Option<&Path>,
 ) -> Result<ImageHandle, ImageError> {
-    let (out, mask, coords, info) = eval_frac_pol_arrays(source, total, debias, sigma)?;
+    check_source_outfile(source, outfile)?;
+    let (out, mask, coords, info) = eval_frac_pol_arrays(source, total, debias, clip, sigma)?;
     finalize_f32_product(out, mask, coords, "", &info, outfile)
 }
 
 /// Write `Q + i U` or `(Q + i U) / I` as a `Complex32` paged image.
 pub(super) fn write_complex_linpol(
-    source: &super::cache::PolSource<'_>,
+    source: &PolSource<'_>,
     fractional: bool,
     outfile: &Path,
 ) -> Result<(), ImageError> {
+    if outfile.as_os_str().is_empty() {
+        return Err(ImageError::InvalidMetadata(
+            "outfile must be specified for complex image product".into(),
+        ));
+    }
+    check_source_outfile(source, Some(outfile))?;
     if fractional {
-        super::cache::precheck_stokes_beams(
-            source,
-            &[PolComponent::I, PolComponent::Q, PolComponent::U],
-        )?;
+        precheck_stokes_beams(source, &[PolComponent::I, PolComponent::Q, PolComponent::U])?;
         source.warm_planes(&[PolComponent::I, PolComponent::Q, PolComponent::U])?;
     } else {
-        super::cache::precheck_stokes_beams(source, &[PolComponent::Q, PolComponent::U])?;
+        precheck_stokes_beams(source, &[PolComponent::Q, PolComponent::U])?;
         source.warm_planes(&[PolComponent::Q, PolComponent::U])?;
     }
     let (q, mut coords, units, info) = source.get_plane(PolComponent::Q, None, None, false)?;
@@ -666,24 +956,66 @@ pub(super) fn write_complex_linpol(
             .zip(out_s.par_iter_mut())
             .zip(m_s.par_iter_mut())
             .for_each(|((idx, dst), ok)| {
-                let iv = i_s[idx];
-                if !*ok || iv == 0.0 {
+                let (qv, uv, iv) = (q_s[idx], u_s[idx], i_s[idx]);
+                if !*ok || !qv.is_finite() || !uv.is_finite() || !iv.is_finite() || iv == 0.0 {
                     *dst = Complex32::default();
                     *ok = false;
                 } else {
-                    *dst = Complex32::new(q_s[idx] / iv, u_s[idx] / iv);
+                    let re = (f64::from(qv) / f64::from(iv)) as f32;
+                    let im = (f64::from(uv) / f64::from(iv)) as f32;
+                    if re.is_finite() && im.is_finite() {
+                        *dst = Complex32::new(re, im);
+                    } else {
+                        *dst = Complex32::default();
+                        *ok = false;
+                    }
                 }
             });
-        return finalize_c32_product(out, Some(mask), coords, "", &info, outfile);
+        return finalize_c32_product(out, Some(mask), coords, "", &ImageInfo::default(), outfile);
     }
-    out_s
-        .par_iter_mut()
-        .zip(q_s.par_iter())
-        .zip(u_s.par_iter())
-        .for_each(|((dst, &qv), &uv)| {
-            *dst = Complex32::new(qv, uv);
-        });
-    finalize_c32_product(out, base_mask, coords, &units, &info, outfile)
+    let mut mask = base_mask;
+    let any_invalid = AtomicBool::new(false);
+    if let Some(m) = mask.as_mut() {
+        let m_s = m.as_slice_memory_order_mut().expect("contiguous");
+        (0..q_s.len())
+            .into_par_iter()
+            .zip(out_s.par_iter_mut())
+            .zip(m_s.par_iter_mut())
+            .for_each(|((idx, dst), ok)| {
+                let (qv, uv) = (q_s[idx], u_s[idx]);
+                if !*ok || !qv.is_finite() || !uv.is_finite() {
+                    *dst = Complex32::default();
+                    *ok = false;
+                } else {
+                    *dst = Complex32::new(qv, uv);
+                }
+            });
+    } else {
+        out_s
+            .par_iter_mut()
+            .zip(q_s.par_iter())
+            .zip(u_s.par_iter())
+            .for_each(|((dst, &qv), &uv)| {
+                if !qv.is_finite() || !uv.is_finite() {
+                    *dst = Complex32::default();
+                    any_invalid.store(true, Ordering::Relaxed);
+                } else {
+                    *dst = Complex32::new(qv, uv);
+                }
+            });
+        if any_invalid.load(Ordering::Relaxed) {
+            let mut m = ArrayD::from_elem(IxDyn(q.data.shape()).f(), true);
+            let m_s = m.as_slice_memory_order_mut().expect("contiguous");
+            m_s.par_iter_mut()
+                .zip(q_s.par_iter())
+                .zip(u_s.par_iter())
+                .for_each(|((ok, &qv), &uv)| {
+                    *ok = qv.is_finite() && uv.is_finite();
+                });
+            mask = Some(m);
+        }
+    }
+    finalize_c32_product(out, mask, coords, &units, &info, outfile)
 }
 
 /// Build a `Complex32` image from either `(real, imag)` or `(amp, phase)` images.
@@ -694,90 +1026,138 @@ pub(super) fn make_complex_image(
     amp_path: Option<&Path>,
     phase_path: Option<&Path>,
 ) -> Result<(), ImageError> {
-    if let (Some(rp), Some(ip)) = (
-        real_path.filter(|p| !p.as_os_str().is_empty()),
-        imag_path.filter(|p| !p.as_os_str().is_empty()),
-    ) {
-        let re_h = ImageHandle::open(rp).map_err(|e| ImageError::Io(e.to_string()))?;
-        let im_h = ImageHandle::open(ip).map_err(|e| ImageError::Io(e.to_string()))?;
-        if re_h.shape() != im_h.shape() {
-            return Err(ImageError::ShapeMismatch {
-                expected: re_h.shape().to_vec(),
-                got: im_h.shape().to_vec(),
-            });
+    if outfile.as_os_str().is_empty() {
+        return Err(ImageError::InvalidMetadata(
+            "outfile must be specified for complex image product".into(),
+        ));
+    }
+    fn clean(p: Option<&Path>) -> Option<&Path> {
+        p.filter(|p| !p.as_os_str().is_empty())
+    }
+    let (real, imag, amp, phase) = (
+        clean(real_path),
+        clean(imag_path),
+        clean(amp_path),
+        clean(phase_path),
+    );
+    let has_ri = real.is_some() || imag.is_some();
+    let has_ap = amp.is_some() || phase.is_some();
+    if has_ri && has_ap {
+        return Err(ImageError::InvalidMetadata(
+            "You must give either real and imaginary, or amplitude and phase; Not all four of them"
+                .into(),
+        ));
+    }
+    match (real, imag, amp, phase) {
+        (Some(rp), Some(ip), None, None) => make_complex_real_imag(outfile, rp, ip),
+        (None, None, Some(ap), Some(pp)) => make_complex_amp_phase(outfile, ap, pp),
+        _ => Err(ImageError::InvalidMetadata(
+            "makecomplex requires either (real, imag) or (amp, phase)".into(),
+        )),
+    }
+}
+
+fn make_complex_real_imag(outfile: &Path, rp: &Path, ip: &Path) -> Result<(), ImageError> {
+    ensure_output_paths_valid(&[outfile], &[rp, ip])?;
+    let re_h = ImageHandle::open(rp).map_err(|e| ImageError::Io(e.to_string()))?;
+    let im_h = ImageHandle::open(ip).map_err(|e| ImageError::Io(e.to_string()))?;
+    if re_h.shape() != im_h.shape() {
+        return Err(ImageError::ShapeMismatch {
+            expected: re_h.shape().to_vec(),
+            got: im_h.shape().to_vec(),
+        });
+    }
+    let mut coords = re_h.coordinates().clone();
+    if let Ok((_, _, re_st)) = stokes_axis_and_types(&coords) {
+        let im_st = stokes_axis_and_types(im_h.coordinates())
+            .map(|(_, _, st)| st)
+            .unwrap_or_default();
+        if re_st != [StokesType::Q] || im_st != [StokesType::U] {
+            return Err(ImageError::InvalidMetadata(
+                "The real and imaginary components must be Q and U, respectively".into(),
+            ));
         }
-        let (re, re_mask, re_info) = read_handle_f32_and_info(&re_h)?;
-        let (im, im_mask, _) = read_handle_f32_and_info(&im_h)?;
-        let mask = combine_masks(re_mask, im_mask);
-        let mut out = ArrayD::<Complex32>::zeros(IxDyn(re.shape()).f());
-        Zip::from(&mut out)
-            .and(&re)
-            .and(&im)
-            .for_each(|dst, &r, &i| {
+        replace_stokes_label(&mut coords, StokesType::Plinear)?;
+    }
+    let (re, re_mask, re_info) = read_handle_f32_and_info(&re_h)?;
+    let (im, im_mask, _) = read_handle_f32_and_info(&im_h)?;
+    let mut mask = combine_masks(re_mask, im_mask)
+        .unwrap_or_else(|| ArrayD::from_elem(IxDyn(re.shape()).f(), true));
+    let mut out = ArrayD::<Complex32>::zeros(IxDyn(re.shape()).f());
+    Zip::from(&mut out)
+        .and(&mut mask)
+        .and(&re)
+        .and(&im)
+        .for_each(|dst, ok, &r, &i| {
+            if !*ok || !r.is_finite() || !i.is_finite() {
+                *dst = Complex32::default();
+                *ok = false;
+            } else {
                 *dst = Complex32::new(r, i);
-            });
-        return finalize_c32_product(
-            out,
-            mask,
-            re_h.coordinates().clone(),
-            re_h.units(),
-            &re_info,
-            outfile,
-        );
+            }
+        });
+    finalize_c32_product(out, Some(mask), coords, re_h.units(), &re_info, outfile)
+}
+
+fn make_complex_amp_phase(outfile: &Path, ap: &Path, pp: &Path) -> Result<(), ImageError> {
+    ensure_output_paths_valid(&[outfile], &[ap, pp])?;
+    let amp_h = ImageHandle::open(ap).map_err(|e| ImageError::Io(e.to_string()))?;
+    let phase_h = ImageHandle::open(pp).map_err(|e| ImageError::Io(e.to_string()))?;
+    if amp_h.shape() != phase_h.shape() {
+        return Err(ImageError::ShapeMismatch {
+            expected: amp_h.shape().to_vec(),
+            got: phase_h.shape().to_vec(),
+        });
     }
-    if let (Some(ap), Some(pp)) = (
-        amp_path.filter(|p| !p.as_os_str().is_empty()),
-        phase_path.filter(|p| !p.as_os_str().is_empty()),
-    ) {
-        let amp_h = ImageHandle::open(ap).map_err(|e| ImageError::Io(e.to_string()))?;
-        let phase_h = ImageHandle::open(pp).map_err(|e| ImageError::Io(e.to_string()))?;
-        if amp_h.shape() != phase_h.shape() {
-            return Err(ImageError::ShapeMismatch {
-                expected: amp_h.shape().to_vec(),
-                got: phase_h.shape().to_vec(),
-            });
-        }
-        let (amp, amp_mask, amp_info) = read_handle_f32_and_info(&amp_h)?;
-        let (phase, phase_mask, _) = read_handle_f32_and_info(&phase_h)?;
-        let mask = combine_masks(amp_mask, phase_mask);
-        let rad = Unit::new("rad").expect("built-in rad");
-        let unit_scale = if phase_h.units().is_empty() {
-            1.0
-        } else {
-            let u = Unit::new(phase_h.units())
-                .map_err(|e| ImageError::InvalidMetadata(e.to_string()))?;
-            Quantity::with_unit(1.0, u)
-                .get_value_in(&rad)
-                .map_err(|e| ImageError::InvalidMetadata(e.to_string()))?
-        };
-        let is_pangle = stokes_axis_and_types(phase_h.coordinates())
-            .is_ok_and(|(_, _, st)| st.contains(&StokesType::Pangle));
-        let factor = if is_pangle {
-            2.0 * unit_scale
-        } else {
-            unit_scale
-        };
-        let mut out = ArrayD::<Complex32>::zeros(IxDyn(amp.shape()).f());
-        Zip::from(&mut out)
-            .and(&amp)
-            .and(&phase)
-            .for_each(|dst, &a, &ph| {
-                let ang = f64::from(ph) * factor;
-                let (s, c) = ang.sin_cos();
-                *dst = Complex32::new((f64::from(a) * c) as f32, (f64::from(a) * s) as f32);
-            });
-        return finalize_c32_product(
-            out,
-            mask,
-            amp_h.coordinates().clone(),
-            amp_h.units(),
-            &amp_info,
-            outfile,
-        );
+    let is_pangle = stokes_axis_and_types(phase_h.coordinates())
+        .is_ok_and(|(_, _, st)| st == [StokesType::Pangle]);
+    if !is_pangle {
+        return Err(ImageError::InvalidMetadata(
+            "The phase must be of Stokes type position angle (Pangle)".into(),
+        ));
     }
-    Err(ImageError::InvalidMetadata(
-        "makecomplex requires either (real, imag) or (amp, phase)".into(),
-    ))
+    let rad = Unit::new("rad").expect("built-in rad");
+    let unit_scale = if phase_h.units().is_empty() {
+        1.0
+    } else {
+        let u =
+            Unit::new(phase_h.units()).map_err(|e| ImageError::InvalidMetadata(e.to_string()))?;
+        Quantity::with_unit(1.0, u)
+            .get_value_in(&rad)
+            .map_err(|e| ImageError::InvalidMetadata(e.to_string()))?
+    };
+    let factor = 2.0 * unit_scale;
+    let (amp, amp_mask, amp_info) = read_handle_f32_and_info(&amp_h)?;
+    let (phase, phase_mask, _) = read_handle_f32_and_info(&phase_h)?;
+    let mut mask = combine_masks(amp_mask, phase_mask)
+        .unwrap_or_else(|| ArrayD::from_elem(IxDyn(amp.shape()).f(), true));
+    let mut out = ArrayD::<Complex32>::zeros(IxDyn(amp.shape()).f());
+    Zip::from(&mut out)
+        .and(&mut mask)
+        .and(&amp)
+        .and(&phase)
+        .for_each(|dst, ok, &a, &ph| {
+            if !*ok || !a.is_finite() || !ph.is_finite() {
+                *dst = Complex32::default();
+                *ok = false;
+                return;
+            }
+            let ang = f64::from(ph) * factor;
+            let (s, c) = ang.sin_cos();
+            let re = (f64::from(a) * c) as f32;
+            let im = (f64::from(a) * s) as f32;
+            if re.is_finite() && im.is_finite() {
+                *dst = Complex32::new(re, im);
+            } else {
+                *dst = Complex32::default();
+                *ok = false;
+            }
+        });
+    let mut coords = amp_h.coordinates().clone();
+    if coords.find_coordinate(CoordinateType::Stokes).is_some() {
+        replace_stokes_label(&mut coords, StokesType::Plinear)?;
+    }
+    finalize_c32_product(out, Some(mask), coords, amp_h.units(), &amp_info, outfile)
 }
 
 /// Generate a synthetic 4D `[nx, ny, 4, nf]` IQUV test cube with specified RMs and PA0.
@@ -793,14 +1173,36 @@ pub(super) fn generate_test_image(
     f0_hz: f64,
     bw_hz: f64,
 ) -> Result<ImageHandle, ImageError> {
+    if outfile.as_os_str().is_empty() {
+        return Err(ImageError::InvalidMetadata(
+            "imagepoltestimage requires a non-empty outfile".into(),
+        ));
+    }
     if nx == 0 || ny == 0 || nf == 0 {
         return Err(ImageError::InvalidMetadata(
             "imagepoltestimage dimensions must be positive".into(),
         ));
     }
-    if sigma < 0.0 || !sigma.is_finite() {
+    let _total_elems = nx
+        .checked_mul(ny)
+        .and_then(|v| v.checked_mul(4))
+        .and_then(|v| v.checked_mul(nf))
+        .ok_or_else(|| {
+            ImageError::InvalidMetadata("imagepoltestimage shape overflows usize".into())
+        })?;
+    if !sigma.is_finite() || sigma < 0.0 {
         return Err(ImageError::InvalidMetadata(
-            "sigma must be non-negative".into(),
+            "sigma must be finite and non-negative".into(),
+        ));
+    }
+    if !pa0_deg.is_finite() || rm.iter().any(|r| !r.is_finite()) {
+        return Err(ImageError::InvalidMetadata(
+            "rm and pa0 must be finite".into(),
+        ));
+    }
+    if !f0_hz.is_finite() || f0_hz <= 0.0 || !bw_hz.is_finite() || bw_hz == 0.0 {
+        return Err(ImageError::InvalidMetadata(
+            "f0 must be positive and bw must be finite and non-zero".into(),
         ));
     }
     let rm_list = if rm.is_empty() { &[0.0][..] } else { rm };
@@ -838,7 +1240,12 @@ pub(super) fn generate_test_image(
     let mut q_ch = vec![0.0_f64; nf];
     let mut u_ch = vec![0.0_f64; nf];
     for ch in 0..nf {
-        let freq = spec.to_world(&[ch as f64])?[0];
+        let freq = spec.world_frequency_hz(ch as f64)?;
+        if !freq.is_finite() || freq <= 0.0 {
+            return Err(ImageError::InvalidMetadata(
+                "imagepoltestimage channel frequency must be positive".into(),
+            ));
+        }
         let lam2 = (SPEED_OF_LIGHT_M_S / freq).powi(2);
         let mut q_sum = 0.0;
         let mut u_sum = 0.0;

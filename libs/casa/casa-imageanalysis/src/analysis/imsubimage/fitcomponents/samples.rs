@@ -23,11 +23,19 @@ impl Statistics {
     }
 
     pub(super) fn sigma(&self) -> f64 {
-        (self.variance / self.count.saturating_sub(1) as f64).sqrt()
+        if self.count <= 1 {
+            0.
+        } else {
+            (self.variance / (self.count - 1) as f64).sqrt()
+        }
     }
 
     pub(super) fn rms(&self) -> f64 {
-        (self.squares / self.count as f64).sqrt()
+        if self.count == 0 {
+            0.
+        } else {
+            (self.squares / self.count as f64).sqrt()
+        }
     }
 }
 
@@ -45,6 +53,11 @@ pub(super) enum IntensityRange {
 
 impl IntensityRange {
     pub(super) fn new(include: &[f64], exclude: &[f64]) -> Result<Self, ImageError> {
+        if include.iter().chain(exclude).any(|value| value.is_nan()) {
+            return Err(ImageError::CasaSelection(
+                "Pixel range bounds must not be NaN".into(),
+            ));
+        }
         match (bounds(include), bounds(exclude)) {
             (Some(_), Some(_)) => Err(ImageError::CasaSelection(
                 "You cannot give both an include and an exclude pixel range".into(),
@@ -98,12 +111,19 @@ impl FitPlane {
 
     pub(super) fn selected_rms(&self, model_value: impl Fn([f64; 2]) -> f64) -> f64 {
         let mut sum = 0.;
-        let mut count = 0;
+        let mut count = 0_usize;
         for (position, value) in self.selected_samples(&IntensityRange::Any) {
+            if !value.is_finite() {
+                continue;
+            }
             sum += (f64::from(value) - model_value(position)).powi(2);
             count += 1;
         }
-        (sum / f64::from(count)).sqrt()
+        if count == 0 {
+            0.
+        } else {
+            (sum / count as f64).sqrt()
+        }
     }
 
     pub(super) fn statistics(
@@ -115,6 +135,9 @@ impl FitPlane {
         let mut residual = Statistics::default();
         let mut used = 0;
         for (position, pixel) in self.selected_samples(&IntensityRange::Any) {
+            if !pixel.is_finite() {
+                continue;
+            }
             used += usize::from(range.includes(pixel));
             let pixel = f64::from(pixel);
             input.add(pixel);
@@ -129,7 +152,9 @@ impl FitPlane {
 
     pub(super) fn ellipse_sum(&self, aperture: &SpatialShape) -> f64 {
         self.selected_samples(&IntensityRange::Any)
-            .filter(|&([x, y], _)| shape_contains(aperture, x as usize, y as usize))
+            .filter(|&([x, y], pixel)| {
+                pixel.is_finite() && shape_contains(aperture, x as usize, y as usize)
+            })
             .map(|(_, pixel)| f64::from(pixel))
             .sum()
     }

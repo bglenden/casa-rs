@@ -60,6 +60,8 @@ fn invalid(message: impl Into<String>) -> ImageError {
     ImageError::CasaSelection(message.into())
 }
 
+const MAX_CONTOURS: i64 = 100_000;
+
 /// Identify islands above a contour and estimate or fit their Gaussian sources.
 ///
 /// # Errors
@@ -76,7 +78,9 @@ pub fn decompose_image(
             options.threshold,
         )));
     }
-    if !options.simple && (options.contours < 2 || options.min_range < 1) {
+    if !options.simple
+        && (options.contours < 2 || options.contours > MAX_CONTOURS || options.min_range < 1)
+    {
         return Err(invalid(
             "Decomposition requires at least two contours and a positive contour range",
         ));
@@ -99,6 +103,11 @@ pub fn decompose_image(
     )?;
     plan.require_single_region()?;
     let rank = plan.shape.len();
+    if rank == 0 {
+        return Err(invalid(
+            "Decomposition requires at least one nondegenerate axis",
+        ));
+    }
     if !(2..=3).contains(&rank) && (options.fit || !options.simple) {
         return Err(invalid(
             "Component fitting and contour deblending require two or three nondegenerate axes",
@@ -251,4 +260,160 @@ fn world_parameters(
         .iter_mut()
         .for_each(|value| *value = f64::from(*value as f32));
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use casa_coordinates::{CoordinateSystem, LinearCoordinate};
+    use casa_images::{MutableImageInterface, PagedImage};
+    use ndarray::{ArrayD, IxDyn, ShapeBuilder};
+
+    use super::{DecompositionOptions, decompose_image};
+
+    fn linear_image(
+        shape: &[usize],
+        values: ArrayD<f32>,
+        mask: Option<ArrayD<bool>>,
+    ) -> (tempfile::TempDir, PagedImage<f32>) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("decomp.im");
+        let mut coords = CoordinateSystem::new();
+        let names = (0..shape.len()).map(|i| format!("ax{i}")).collect();
+        let units = vec!["pix".into(); shape.len()];
+        coords.add_coordinate(LinearCoordinate::new(shape.len(), names, units));
+        let mut img = PagedImage::<f32>::create(shape.to_vec(), coords, &path).unwrap();
+        img.put_slice(&values, &vec![0; shape.len()]).unwrap();
+        if let Some(valid) = mask {
+            let mask_name = img.create_filled_pixel_mask(true).unwrap();
+            img.put_mask_slice(&mask_name, &valid, &vec![0; shape.len()])
+                .unwrap();
+        }
+        img.save().unwrap();
+        (dir, img)
+    }
+
+    fn default_opts(simple: bool, fit: bool, threshold: f64) -> DecompositionOptions<'static> {
+        DecompositionOptions {
+            region: None,
+            mask: None,
+            stretch: false,
+            simple,
+            threshold,
+            contours: 11,
+            min_range: 1,
+            neighbor_axes: 2,
+            fit,
+            maximum_rms: -1.0,
+            max_retry: 0,
+            max_iterations: 256,
+            criterion: 1e-4,
+        }
+    }
+
+    #[test]
+    fn decompose_rejects_rank_zero_and_excessive_contours_and_supports_1d() {
+        let (_d0, one) = linear_image(&[1, 1], ArrayD::from_elem(IxDyn(&[1, 1]).f(), 5.0), None);
+        let err = decompose_image(
+            &one,
+            one.coordinates().to_record(),
+            default_opts(true, false, 1.0),
+        );
+        assert!(
+            err.is_err(),
+            "1x1 image should return Err instead of panicking"
+        );
+
+        let (_d2, two) = linear_image(&[8, 8], ArrayD::from_elem(IxDyn(&[8, 8]).f(), 5.0), None);
+        let mut huge = default_opts(false, false, 1.0);
+        huge.contours = 200_000;
+        assert!(decompose_image(&two, two.coordinates().to_record(), huge).is_err());
+
+        let mut line = ArrayD::zeros(IxDyn(&[20, 1]).f());
+        for i in 3..7 {
+            line[IxDyn(&[i, 0])] = 5.0;
+        }
+        for i in 12..15 {
+            line[IxDyn(&[i, 0])] = 3.0;
+        }
+        let (_d1, img1d) = linear_image(&[20, 1], line, None);
+        let res = decompose_image(
+            &img1d,
+            img1d.coordinates().to_record(),
+            default_opts(true, false, 1.0),
+        )
+        .unwrap();
+        assert_eq!(res.blc.shape(), &[2, 1]);
+        assert_eq!(res.blc[IxDyn(&[0, 0])], 3);
+        assert_eq!(res.trc[IxDyn(&[0, 0])], 7);
+        assert_eq!(res.blc[IxDyn(&[1, 0])], 12);
+        assert_eq!(res.trc[IxDyn(&[1, 0])], 15);
+    }
+
+    #[test]
+    fn decompose_ignores_unmasked_inf_and_nan_pixels_and_respects_mask() {
+        let mut data = ArrayD::from_shape_fn(IxDyn(&[25, 25]).f(), |idx| {
+            let dx = idx[0] as f64 - 14.0;
+            let dy = idx[1] as f64 - 14.0;
+            (10.0
+                * (-4.0 * std::f64::consts::LN_2 * ((dx / 4.0).powi(2) + (dy / 4.0).powi(2))).exp())
+                as f32
+        });
+        data[IxDyn(&[2, 2])] = f32::INFINITY;
+        data[IxDyn(&[3, 3])] = f32::NAN;
+        data[IxDyn(&[14, 10])] = f32::NEG_INFINITY;
+        let (_dir, img) = linear_image(&[25, 25], data.clone(), None);
+        let coords = img.coordinates().to_record();
+
+        for (simple, fit) in [(false, false), (false, true), (true, false), (true, true)] {
+            let res =
+                decompose_image(&img, coords.clone(), default_opts(simple, fit, 1.0)).unwrap();
+            assert_eq!(res.blc.shape(), &[1, 2], "simple={simple} fit={fit}");
+            if fit || !simple {
+                assert_eq!(res.components.shape(), &[1, 6], "simple={simple} fit={fit}");
+                assert!(
+                    res.components.iter().all(|v| v.is_finite()),
+                    "non-finite component for simple={simple} fit={fit}: {:?}",
+                    res.components
+                );
+                assert!((res.components[IxDyn(&[0, 0])] - 10.0).abs() < 0.2);
+            }
+        }
+
+        // Masked runs path slices mask per line without losing masked exclusions.
+        let mut valid = ArrayD::from_elem(IxDyn(&[25, 25]).f(), true);
+        valid[IxDyn(&[14, 14])] = false;
+        let mut two_peaks = ArrayD::zeros(IxDyn(&[25, 25]).f());
+        two_peaks[IxDyn(&[5, 5])] = 4.0;
+        two_peaks[IxDyn(&[14, 14])] = 8.0;
+        let (_dm, masked_img) = linear_image(&[25, 25], two_peaks, Some(valid));
+        let res = decompose_image(
+            &masked_img,
+            masked_img.coordinates().to_record(),
+            default_opts(true, false, 1.0),
+        )
+        .unwrap();
+        assert_eq!(res.blc.shape(), &[1, 2]);
+        assert_eq!(res.blc[IxDyn(&[0, 0])], 5);
+        assert_eq!(res.blc[IxDyn(&[0, 1])], 5);
+    }
+
+    #[test]
+    fn decompose_horizontal_strip_produces_finite_estimate_and_fit() {
+        let mut data = ArrayD::zeros(IxDyn(&[20, 20]).f());
+        for (i, v) in [2.0, 4.0, 8.0, 10.0, 8.0, 4.0, 2.0].into_iter().enumerate() {
+            data[IxDyn(&[5 + i, 10])] = v;
+        }
+        let (_dir, img) = linear_image(&[20, 20], data, None);
+        let coords = img.coordinates().to_record();
+        for fit in [false, true] {
+            let res = decompose_image(&img, coords.clone(), default_opts(false, fit, 1.0)).unwrap();
+            assert_eq!(res.components.shape(), &[1, 6]);
+            assert!(
+                res.components.iter().all(|v| v.is_finite()),
+                "horizontal strip fit={fit} returned non-finite: {:?}",
+                res.components
+            );
+            assert!(res.components[IxDyn(&[0, 4])] > 0.0);
+        }
+    }
 }

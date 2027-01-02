@@ -38,7 +38,9 @@ pub(super) fn rows_by_time<'a>(main: &Table, rows: &'a [usize]) -> MsResult<Cow<
         .into_iter()
         .zip(rows.iter().copied())
         .collect::<Vec<_>>();
-    ordered.sort_by(|(left, _), (right, _)| left.partial_cmp(right).unwrap());
+    ordered.sort_by(|(left, _), (right, _)| {
+        left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal)
+    });
     Ok(Cow::Owned(
         ordered.into_iter().map(|(_, row)| row).collect(),
     ))
@@ -60,10 +62,14 @@ fn baseline_columns(
     columns: &HashMap<String, RequiredScalarColumnValues>,
 ) -> MsResult<(&[f64], &[i32], &[i32])> {
     let (
-        RequiredScalarColumnValues::Float64(time),
-        RequiredScalarColumnValues::Int32(first),
-        RequiredScalarColumnValues::Int32(second),
-    ) = (&columns["TIME"], &columns["ANTENNA1"], &columns["ANTENNA2"])
+        Some(RequiredScalarColumnValues::Float64(time)),
+        Some(RequiredScalarColumnValues::Int32(first)),
+        Some(RequiredScalarColumnValues::Int32(second)),
+    ) = (
+        columns.get("TIME"),
+        columns.get("ANTENNA1"),
+        columns.get("ANTENNA2"),
+    )
     else {
         return Err(input("invalid TIME or antenna ID column type"));
     };
@@ -119,12 +125,12 @@ impl BaselineGrid {
         for pair in explicit.into_iter().flatten().copied().chain(ordered) {
             let antenna = pair.0;
             let increase = if previous.is_some_and(|prior| antenna > prior) {
-                1 + gap
+                gap.checked_add(1)
             } else {
-                1
+                Some(1)
             };
-            baseline_count = baseline_count
-                .checked_add(increase)
+            baseline_count = increase
+                .and_then(|step| baseline_count.checked_add(step))
                 .filter(|&length| length <= i32::MAX as usize)
                 .ok_or_else(|| input("baseline axis exceeds the supported length"))?;
             let slot = baseline_count - 1;
@@ -137,16 +143,20 @@ impl BaselineGrid {
 
         let mut order = (0..time.len()).collect::<Vec<_>>();
         let descriptions = if legacy {
-            let RequiredScalarColumnValues::Int32(descriptions) = &columns["DATA_DESC_ID"] else {
+            let Some(RequiredScalarColumnValues::Int32(descriptions)) = columns.get("DATA_DESC_ID")
+            else {
                 return Err(input("DATA_DESC_ID must contain an integer"));
             };
+            if descriptions.len() != time.len() {
+                return Err(input("DATA_DESC_ID and TIME column lengths differ"));
+            }
             Some(descriptions)
         } else {
             order.sort_unstable_by(|&left, &right| {
                 // Finite times, including signed zero, use numeric ordering.
                 time[left]
                     .partial_cmp(&time[right])
-                    .unwrap()
+                    .unwrap_or(std::cmp::Ordering::Equal)
                     .then(left.cmp(&right))
             });
             None
@@ -213,6 +223,10 @@ impl BaselineGrid {
         self.times.len()
     }
 
+    pub(super) fn row_count(&self) -> usize {
+        self.row_count
+    }
+
     pub(super) fn write_positions(
         &self,
         columns: &HashMap<String, RequiredScalarColumnValues>,
@@ -231,8 +245,12 @@ impl BaselineGrid {
                     .ok_or_else(|| input("putdata baseline axis omits a selected row"))?;
                 let integration = self
                     .times
-                    .binary_search_by(|value| value.partial_cmp(&time).unwrap())
-                    .expect("the write grid was constructed from these finite times");
+                    .binary_search_by(|value| {
+                        value
+                            .partial_cmp(&time)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                    .map_err(|_| input("putdata time axis omits a selected integration"))?;
                 Ok([baseline, integration])
             })
             .collect()
@@ -380,6 +398,15 @@ impl BaselineGrid {
         if !want_ha && !want_last {
             return Ok(axis);
         }
+        if times.is_empty() {
+            if want_ha {
+                axis.push(coordinate("HA", Vec::new()));
+            }
+            if want_last {
+                axis.push(coordinate("LAST", Vec::new()));
+            }
+            return Ok(axis);
+        }
         // MSDerivedValues::setAntennas selects antenna zero as its measure frame.
         let position = antenna_position(ms.antenna()?.table(), 0)?;
         let provider = match measures.and_then(OnceLock::get) {
@@ -396,7 +423,7 @@ impl BaselineGrid {
         let (main, first_selected) = time_source;
         let reference = TimeColumn::read(main)?.reference_at(main, first_selected)?;
         let hour_angle_fields = if want_ha {
-            let RequiredScalarColumnValues::Int32(ids) = &columns["FIELD_ID"] else {
+            let Some(RequiredScalarColumnValues::Int32(ids)) = columns.get("FIELD_ID") else {
                 return Err(input("FIELD_ID must contain an integer"));
             };
             let mut ids = self
@@ -576,7 +603,7 @@ impl BaselineGrid {
             _ if self.row_count == 0 => [0, 0, 0],
             _ => return Err(input("FLAG dimensions do not match baseline grid")),
         };
-        let width = shape[0] * shape[1];
+        let width = element_count(&shape[..2])?;
         let memory = flags
             .as_slice_memory_order()
             .ok_or_else(|| input("FLAG block is not contiguous"))?;
@@ -629,4 +656,200 @@ pub(super) fn filled<T: Clone>(length: usize, value: T) -> MsResult<Vec<T>> {
         .map_err(|_| input("cannot allocate baseline-axis array"))?;
     result.resize(length, value);
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use casa_core::{PrimitiveType, ScalarValue};
+    use casa_ms::{MeasurementSetBuilder, OptionalMainColumn, SubtableId};
+    use casa_tables::{ColumnSchema, TableSchema};
+
+    use super::*;
+    use crate::tool_visibility::{VisibilityReadOptions, read_tool_visibility};
+
+    #[test]
+    fn baseline_grid_rejects_missing_columns_and_overflowing_gap() {
+        let empty = HashMap::new();
+        assert!(BaselineGrid::new(&empty, None, 0).is_err());
+
+        let mut columns = HashMap::new();
+        columns.insert(
+            "TIME".to_owned(),
+            RequiredScalarColumnValues::Float64(vec![100.0, 100.0]),
+        );
+        columns.insert(
+            "ANTENNA1".to_owned(),
+            RequiredScalarColumnValues::Int32(vec![0, 1]),
+        );
+        columns.insert(
+            "ANTENNA2".to_owned(),
+            RequiredScalarColumnValues::Int32(vec![1, 2]),
+        );
+        // Legacy mode without DATA_DESC_ID returns an error rather than panicking.
+        assert!(BaselineGrid::legacy(&columns, None, 0).is_err());
+        // Two ascending first-antenna groups with gap == i32::MAX exceed i32::MAX length.
+        let err = BaselineGrid::new(&columns, None, i32::MAX)
+            .err()
+            .expect("expected overflow error");
+        assert!(err.to_string().contains("baseline axis"), "{err}");
+    }
+
+    #[test]
+    fn uvw_rejects_wrong_rank_and_computes_overflow_safe_uvdist() {
+        let bad_schema = TableSchema::new(vec![ColumnSchema::array_fixed(
+            "UVW",
+            PrimitiveType::Float64,
+            vec![3, 2],
+        )])
+        .unwrap();
+        let mut bad = Table::with_schema_memory(bad_schema);
+        bad.add_row(RecordValue::new(vec![RecordField::new(
+            "UVW",
+            Value::Array(ArrayValue::Float64(
+                shaped(&[3, 2], vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap(),
+            )),
+        )]))
+        .unwrap();
+        let err = read_tool_visibility(
+            &bad,
+            &[],
+            None,
+            &[0],
+            &["u".to_owned()],
+            None,
+            VisibilityReadOptions::default(),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("UVW"), "{err}");
+
+        let good_schema = TableSchema::new(vec![ColumnSchema::array_fixed(
+            "UVW",
+            PrimitiveType::Float64,
+            vec![3],
+        )])
+        .unwrap();
+        let mut good = Table::with_schema_memory(good_schema);
+        let large = 3.0e200_f64;
+        good.add_row(RecordValue::new(vec![RecordField::new(
+            "UVW",
+            Value::Array(ArrayValue::Float64(
+                shaped(&[3], vec![large, 4.0e200_f64, 0.0]).unwrap(),
+            )),
+        )]))
+        .unwrap();
+        let rec = read_tool_visibility(
+            &good,
+            &[],
+            None,
+            &[0],
+            &["uvdist".to_owned()],
+            None,
+            VisibilityReadOptions::default(),
+        )
+        .unwrap();
+        let Some(Value::Array(ArrayValue::Float64(uvdist))) = rec.get("uvdist") else {
+            panic!("expected uvdist");
+        };
+        assert!(uvdist[[0]].is_finite());
+        assert!((uvdist[[0]] - 5.0e200_f64).abs() / 5.0e200_f64 < 1e-12);
+    }
+
+    #[test]
+    fn empty_time_axis_emits_empty_ha_and_last_without_reading_table() {
+        let mut columns = HashMap::new();
+        columns.insert(
+            "TIME".to_owned(),
+            RequiredScalarColumnValues::Float64(Vec::new()),
+        );
+        columns.insert(
+            "ANTENNA1".to_owned(),
+            RequiredScalarColumnValues::Int32(Vec::new()),
+        );
+        columns.insert(
+            "ANTENNA2".to_owned(),
+            RequiredScalarColumnValues::Int32(Vec::new()),
+        );
+        let grid = BaselineGrid::new(&columns, None, 0).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let ms_path = dir.path().join("empty.ms");
+        let mut ms = MeasurementSet::create(
+            &ms_path,
+            MeasurementSetBuilder::new().with_main_column(OptionalMainColumn::Data),
+        )
+        .unwrap();
+        let freqs = ArrayValue::Float64(vector(vec![1.0e9, 1.001e9, 1.002e9, 1.003e9]));
+        let widths = ArrayValue::Float64(vector(vec![1.0e6; 4]));
+        ms.subtable_mut(SubtableId::SpectralWindow)
+            .unwrap()
+            .add_row(RecordValue::new(vec![
+                RecordField::new("NUM_CHAN", Value::Scalar(ScalarValue::Int32(4))),
+                RecordField::new("NAME", Value::Scalar(ScalarValue::String("SPW0".into()))),
+                RecordField::new("REF_FREQUENCY", Value::Scalar(ScalarValue::Float64(1.0e9))),
+                RecordField::new(
+                    "TOTAL_BANDWIDTH",
+                    Value::Scalar(ScalarValue::Float64(4.0e6)),
+                ),
+                RecordField::new("CHAN_FREQ", Value::Array(freqs)),
+                RecordField::new("CHAN_WIDTH", Value::Array(widths.clone())),
+                RecordField::new("EFFECTIVE_BW", Value::Array(widths.clone())),
+                RecordField::new("RESOLUTION", Value::Array(widths)),
+                RecordField::new("MEAS_FREQ_REF", Value::Scalar(ScalarValue::Int32(5))),
+                RecordField::new("NET_SIDEBAND", Value::Scalar(ScalarValue::Int32(1))),
+                RecordField::new("FREQ_GROUP", Value::Scalar(ScalarValue::Int32(0))),
+                RecordField::new(
+                    "FREQ_GROUP_NAME",
+                    Value::Scalar(ScalarValue::String(String::new())),
+                ),
+                RecordField::new("IF_CONV_CHAIN", Value::Scalar(ScalarValue::Int32(0))),
+                RecordField::new("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
+            ]))
+            .unwrap();
+        ms.subtable_mut(SubtableId::Polarization)
+            .unwrap()
+            .add_row(RecordValue::new(vec![
+                RecordField::new("NUM_CORR", Value::Scalar(ScalarValue::Int32(2))),
+                RecordField::new(
+                    "CORR_TYPE",
+                    Value::Array(ArrayValue::Int32(vector(vec![5, 8]))),
+                ),
+                RecordField::new(
+                    "CORR_PRODUCT",
+                    Value::Array(ArrayValue::Int32(
+                        shaped(&[2, 2], vec![0, 0, 1, 1]).unwrap(),
+                    )),
+                ),
+                RecordField::new("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
+            ]))
+            .unwrap();
+        ms.subtable_mut(SubtableId::DataDescription)
+            .unwrap()
+            .add_row(RecordValue::new(vec![
+                RecordField::new("SPECTRAL_WINDOW_ID", Value::Scalar(ScalarValue::Int32(0))),
+                RecordField::new("POLARIZATION_ID", Value::Scalar(ScalarValue::Int32(0))),
+                RecordField::new("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
+            ]))
+            .unwrap();
+        ms.save().unwrap();
+        let ms = MeasurementSet::open(&ms_path).unwrap();
+        let names = ["ha".to_owned(), "last".to_owned(), "ut".to_owned()]
+            .into_iter()
+            .collect();
+        let axis = grid
+            .time_axis(&ms, &names, &columns, None, (ms.main_table(), 0), false)
+            .unwrap();
+        for key in ["MJDseconds", "HA", "LAST"] {
+            let Some(Value::Array(ArrayValue::Float64(arr))) = axis.get(key) else {
+                panic!("missing {key}");
+            };
+            assert!(arr.is_empty(), "{key} should be empty");
+        }
+        // Empty MS with 1 DATA_DESCRIPTION row must still report no selected windows.
+        assert_eq!(ms.row_count(), 0);
+        assert_eq!(ms.data_description().unwrap().row_count(), 1);
+        let err = crate::tool_visibility::selected_channel_count(&ms).unwrap_err();
+        assert!(
+            err.to_string().contains("no selected spectral windows"),
+            "{err}"
+        );
+    }
 }

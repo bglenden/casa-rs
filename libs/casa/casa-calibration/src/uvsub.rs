@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Visibility-domain subtraction using CASA's visible model precedence.
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use casa_core::{ArrayValue, Complex32, ScalarValue};
+use casa_core::{ArrayValue, Complex32};
 use casa_ms::schema::main_table::{VisibilityDataColumn, initial_model_visibility};
 use casa_ms::{MeasurementSet, MsError, MsResult, MsSelection, ResolvedMsSelectionRow};
 use casa_ms::{MeasurementSetMutationBatch, MeasurementSetWriteError, MeasurementSetWriteSession};
-use casa_tables::{Table, TableInfo, TableWriteLock};
+use casa_tables::{RequiredScalarColumnValues, Table, TableInfo, TableWriteLock};
 use ndarray::{ArrayD, Axis, IxDyn};
 
 use crate::model_columns::{
@@ -28,9 +29,22 @@ pub fn subtract_visibility_model(path: impl AsRef<Path>, reverse: bool) -> MsRes
     if casa_ms::observation_io::is_msv4_store(path) {
         return subtract_visibility_model_msv4(path, reverse).map_err(invalid);
     }
-    for path in visibility_model_source_paths(path)? {
-        let mut lock = TableWriteLock::acquire_to_reread(&path, 0)?;
-        subtract_visibility_model_holding(&path, reverse, &mut lock)?;
+    let paths = visibility_model_source_paths(path)?;
+    // Acquire write locks in canonical sorted order across all partitions before
+    // mutating any, preventing partial MMS updates and lock-order deadlocks.
+    let ordered_unique: BTreeSet<PathBuf> = paths.iter().cloned().collect();
+    let mut locks = BTreeMap::new();
+    for source in ordered_unique {
+        let lock = TableWriteLock::acquire_to_reread(&source, 0)?;
+        locks.insert(source, lock);
+    }
+    for source in &paths {
+        let lock = locks
+            .get_mut(source)
+            .ok_or_else(|| invalid("missing partition write lock"))?;
+        subtract_visibility_model_holding(source, reverse, lock)?;
+    }
+    for (_, lock) in locks {
         lock.release()?;
     }
     Ok(())
@@ -104,7 +118,10 @@ pub fn subtract_visibility_model_msv4(
         let mut updater = session.updater(&req_corr, &[0])?;
         let mut corr_buf = BatchBuffers::default();
         let mut model_buf = BatchBuffers::default();
-        while let Some(ReadEvent::Batch(batch)) = corr_trav.next(&mut corr_buf)? {
+        while let Some(event) = corr_trav.next(&mut corr_buf)? {
+            let ReadEvent::Batch(batch) = event else {
+                continue;
+            };
             let model_batch = match model_trav.as_mut() {
                 Some(trav) => loop {
                     match trav.next(&mut model_buf)? {
@@ -121,11 +138,47 @@ pub fn subtract_visibility_model_msv4(
             };
             let shape = batch.shape();
             let [n_samples, n_chan, n_corr] = shape;
-            let weights = batch.group.weights.expect("weights requested");
-            let mut out = batch.group.values.expect("corrected values").to_owned();
+            if default_model.len() != n_corr {
+                return Err(ObservationError::InvalidBatch {
+                    reason: format!(
+                        "batch correlation count {n_corr} disagrees with partition metadata {}",
+                        default_model.len()
+                    ),
+                });
+            }
+            if let Some(mb) = &model_batch
+                && mb.shape() != shape
+            {
+                return Err(ObservationError::InvalidBatch {
+                    reason: format!(
+                        "model batch shape {:?} disagrees with corrected batch shape {shape:?}",
+                        mb.shape()
+                    ),
+                });
+            }
+            let weights = batch
+                .group
+                .weights
+                .ok_or_else(|| ObservationError::InvalidBatch {
+                    reason: "corrected batch missing WEIGHT array".into(),
+                })?;
+            let mut out = batch
+                .group
+                .values
+                .ok_or_else(|| ObservationError::InvalidBatch {
+                    reason: "corrected batch missing visibility array".into(),
+                })?
+                .to_owned();
             let model_vals = model_batch
                 .as_ref()
-                .map(|mb| mb.group.values.expect("model values"));
+                .map(|mb| {
+                    mb.group
+                        .values
+                        .ok_or_else(|| ObservationError::InvalidBatch {
+                            reason: "model batch missing visibility array".into(),
+                        })
+                })
+                .transpose()?;
             let mut written = Array3::<bool>::from_elem(shape, false);
             let mut any_written = false;
             for sample in 0..n_samples {
@@ -152,6 +205,15 @@ pub fn subtract_visibility_model_msv4(
                     written: Some(written.view()),
                 }];
                 updater.write(&batch, &patch)?;
+            }
+        }
+        if let Some(trav) = model_trav.as_mut() {
+            while let Some(event) = trav.next(&mut model_buf)? {
+                if matches!(event, ReadEvent::Batch(_)) {
+                    return Err(ObservationError::InvalidBatch {
+                        reason: "corrected data group ended before model data group".into(),
+                    });
+                }
             }
         }
         updater.finish()?;
@@ -197,7 +259,7 @@ pub fn subtract_visibility_model_holding(
     subtract_visibility_model_selected(&mut ms, reverse, None, lock)
 }
 
-/// Subtract in one physical MS using an optional sorted list of selected MAIN rows.
+/// Subtract in one physical MS using an optional list of selected MAIN rows.
 #[doc(hidden)]
 pub fn subtract_visibility_model_selected(
     ms: &mut MeasurementSet,
@@ -205,12 +267,27 @@ pub fn subtract_visibility_model_selected(
     selection: Option<&[usize]>,
     lock: &mut TableWriteLock,
 ) -> MsResult<()> {
+    if !ms.path().is_some_and(|path| lock.matches_table_path(path)) {
+        return Err(invalid(
+            "the write lock does not match the MeasurementSet MAIN table",
+        ));
+    }
     if selection.is_some_and(<[usize]>::is_empty) {
         return Ok(());
     }
+    let normalized_selection: Option<Cow<'_, [usize]>> = selection.map(|rows| {
+        if rows.windows(2).all(|pair| pair[0] <= pair[1]) {
+            Cow::Borrowed(rows)
+        } else {
+            let mut sorted = rows.to_vec();
+            sorted.sort_unstable();
+            sorted.dedup();
+            Cow::Owned(sorted)
+        }
+    });
     let create = !has_column(ms, CORRECTED);
     let mut subtraction = Subtraction {
-        selection,
+        selection: normalized_selection.as_deref(),
         reverse,
         initializing: create,
         refusal: None,
@@ -221,9 +298,12 @@ pub fn subtract_visibility_model_selected(
         resolved
             .selected_rows
             .retain(|row| subtraction.selected(row.row_index));
+        if resolved.selected_rows.is_empty() {
+            return Ok(());
+        }
     }
     let model_rows;
-    let rows_with_models = if create && selection.is_some() {
+    let rows_with_models = if create && normalized_selection.is_some() {
         model_rows = resolved
             .selected_rows
             .iter()
@@ -319,18 +399,21 @@ fn subtract_valid_buffers(
     reverse: bool,
     lock: &mut TableWriteLock,
 ) -> MsResult<()> {
-    let main = ms.main_table();
-    let mut ordered = rows
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<_> = rows.iter().map(|row| row.row_index).collect();
+    let mut metadata = ms
+        .main_table()
+        .required_scalar_columns_owned_for_rows(&["ARRAY_ID"], &ids)?;
+    let Some(RequiredScalarColumnValues::Int32(arrays)) = metadata.remove("ARRAY_ID") else {
+        return Err(invalid("ARRAY_ID must be Int32"));
+    };
+    let mut ordered: Vec<_> = rows
         .iter()
-        .map(|row| {
-            let ScalarValue::Int32(array) =
-                main.cell_accessor(row.row_index, "ARRAY_ID")?.scalar()?
-            else {
-                return Err(invalid("ARRAY_ID must be Int32"));
-            };
-            Ok(((*array, row.field_id, row.data_desc_id), row))
-        })
-        .collect::<MsResult<Vec<_>>>()?;
+        .zip(arrays)
+        .map(|(row, array)| ((array, row.field_id, row.data_desc_id), row))
+        .collect();
     ordered.sort_unstable_by(|(a, left), (b, right)| {
         a.cmp(b)
             .then_with(|| left.time_mjd_seconds.total_cmp(&right.time_mjd_seconds))
@@ -489,4 +572,128 @@ fn add_or_subtract(
 
 fn invalid(error: impl std::fmt::Display) -> MsError {
     MsError::InvalidInput(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::solve::observation_gain::tests::trial_ms;
+
+    use super::*;
+
+    #[test]
+    fn uvsub_absent_model_uses_unity_stokes_i_and_reverse_restores() {
+        let root = trial_ms();
+        let path = root.path().join("ms_trial.ms");
+        let before_ms = MeasurementSet::open(&path).unwrap();
+        assert!(!has_column(&before_ms, MODEL));
+        assert!(!has_column(&before_ms, CORRECTED));
+        let ArrayValue::Complex32(orig0) = before_ms
+            .main_table()
+            .cell_accessor(0, "DATA")
+            .unwrap()
+            .array()
+            .unwrap()
+            .clone()
+        else {
+            panic!("complex DATA");
+        };
+        let corr_codes = crate::solve::grouping::correlation_types_for_ddid(&before_ms, 0).unwrap();
+        drop(before_ms);
+
+        subtract_visibility_model(&path, false).unwrap();
+        let after_sub = MeasurementSet::open(&path).unwrap();
+        assert!(!has_column(&after_sub, MODEL));
+        assert!(has_column(&after_sub, CORRECTED));
+        let ArrayValue::Complex32(sub0) = after_sub
+            .main_table()
+            .cell_accessor(0, "CORRECTED_DATA")
+            .unwrap()
+            .array()
+            .unwrap()
+            .clone()
+        else {
+            panic!("complex CORRECTED_DATA");
+        };
+        for (corr, &code) in corr_codes.iter().enumerate() {
+            let expected = orig0[[corr, 0]] - initial_model_visibility(code);
+            assert!((sub0[[corr, 0]] - expected).norm() < 1.0e-6);
+        }
+        drop(after_sub);
+
+        subtract_visibility_model(&path, true).unwrap();
+        let after_rev = MeasurementSet::open(&path).unwrap();
+        let ArrayValue::Complex32(rev0) = after_rev
+            .main_table()
+            .cell_accessor(0, "CORRECTED_DATA")
+            .unwrap()
+            .array()
+            .unwrap()
+            .clone()
+        else {
+            panic!("complex CORRECTED_DATA");
+        };
+        for corr in 0..corr_codes.len() {
+            assert!((rev0[[corr, 0]] - orig0[[corr, 0]]).norm() < 1.0e-6);
+        }
+    }
+
+    #[test]
+    fn uvsub_rejects_wrong_lock_and_handles_unsorted_and_oob_selections() {
+        let root = trial_ms();
+        let other_root = trial_ms();
+        let path = root.path().join("ms_trial.ms");
+        let other_path = other_root.path().join("ms_trial.ms");
+
+        let mut ms = MeasurementSet::open(&path).unwrap();
+        let mut wrong_lock = TableWriteLock::acquire(&other_path, 0).unwrap();
+        let err =
+            subtract_visibility_model_selected(&mut ms, false, None, &mut wrong_lock).unwrap_err();
+        assert!(err.to_string().contains("write lock"));
+        wrong_lock.release().unwrap();
+        assert!(!has_column(
+            &MeasurementSet::open(&path).unwrap(),
+            CORRECTED
+        ));
+
+        // Unsorted selection initializes CORRECTED_DATA and subtracts only selected rows.
+        let mut lock = TableWriteLock::acquire_to_reread(&path, 0).unwrap();
+        let mut ms = MeasurementSet::open_under_write_lock(&path, &lock).unwrap();
+        let orig_cells = ms
+            .main_table()
+            .column_accessor("DATA")
+            .unwrap()
+            .array_cells_owned_uncached(&[0, 1, 2])
+            .unwrap();
+        subtract_visibility_model_selected(&mut ms, false, Some(&[2, 0]), &mut lock).unwrap();
+        // Out-of-range selection on existing CORRECTED_DATA is a clean no-op.
+        subtract_visibility_model_selected(&mut ms, false, Some(&[999_999]), &mut lock).unwrap();
+        drop(ms);
+        lock.release().unwrap();
+
+        let reopened = MeasurementSet::open(&path).unwrap();
+        let corr_cells = reopened
+            .main_table()
+            .column_accessor("CORRECTED_DATA")
+            .unwrap()
+            .array_cells_owned_uncached(&[0, 1, 2])
+            .unwrap();
+        let unwrap_c = |v: &Option<ArrayValue>| match v {
+            Some(ArrayValue::Complex32(a)) => a.clone(),
+            _ => panic!("complex"),
+        };
+        // Row 0 and Row 2 were subtracted; Row 1 was initialized untouched.
+        assert!(
+            (unwrap_c(&corr_cells[0])[[0, 0]]
+                - (unwrap_c(&orig_cells[0])[[0, 0]] - Complex32::new(1.0, 0.0)))
+            .norm()
+                < 1.0e-6
+        );
+        assert_eq!(unwrap_c(&corr_cells[1]), unwrap_c(&orig_cells[1]));
+        assert!(
+            (unwrap_c(&corr_cells[2])[[0, 0]]
+                - (unwrap_c(&orig_cells[2])[[0, 0]] - Complex32::new(1.0, 0.0)))
+            .norm()
+                < 1.0e-6
+        );
+    }
 }

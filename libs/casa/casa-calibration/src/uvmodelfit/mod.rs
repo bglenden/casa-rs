@@ -101,19 +101,35 @@ pub fn fit_visibility_component(
     {
         return Err(invalid("visibility model fitting requires a single field"));
     }
-    let centre = fit_phase_centre(ms, selection, field as usize)?;
+    let field_index = usize::try_from(field).map_err(|_| invalid("negative FIELD_ID"))?;
+    let centre = fit_phase_centre(ms, selection, field_index)?;
+    let (model, vary, count) = prepare_fit_request(&request).map_err(invalid)?;
+    let (fitted, equations) = if request.iterations < 0 {
+        // With a negative limit UVMod exports the initial component without reading samples.
+        (model, Equations::default())
+    } else {
+        let iterations = usize::try_from(request.iterations).map_err(invalid)?;
+        let input = samples::FitSamples::new(ms, selection)?;
+        solve_model(model, iterations, |trial| input.equations(trial, &vary))?
+    };
+    build_fit_result(fitted, &equations, &vary, count, &centre)
+}
+
+fn prepare_fit_request(
+    request: &VisibilityFitRequest<'_>,
+) -> Result<(FitModel, [bool; PARAMETERS], usize), String> {
     let count = request.shape.count();
     if request.initial.len() != count || request.initial.iter().any(|number| !number.is_finite()) {
-        return Err(invalid(format!(
+        return Err(format!(
             "the component needs {count} finite parameter values"
-        )));
+        ));
     }
     if request
         .vary
         .get(count..)
         .is_some_and(|extra| extra.contains(&false))
     {
-        return Err(invalid("varypar selects a parameter outside the component"));
+        return Err("varypar selects a parameter outside the component".into());
     }
     let mut values = [0.0; PARAMETERS];
     values[..count].copy_from_slice(request.initial);
@@ -124,15 +140,16 @@ pub fn fit_visibility_component(
         shape: request.shape,
         values,
     };
-    let (fitted, equations) = if request.iterations < 0 {
-        // With a negative limit UVMod exports the initial component without reading samples.
-        (model, Equations::default())
-    } else {
-        let input = samples::FitSamples::new(ms, selection)?;
-        solve_model(model, vary, request.iterations as usize, |trial| {
-            input.equations(trial, &vary)
-        })?
-    };
+    Ok((model, vary, count))
+}
+
+fn build_fit_result(
+    fitted: FitModel,
+    equations: &Equations,
+    vary: &[bool; PARAMETERS],
+    count: usize,
+    centre: &MDirection,
+) -> MsResult<VisibilityComponentFit> {
     let mut parameters = fitted.values[..count].to_vec();
     let mut formal_errors = equations.formal_errors(&vary[..count]);
     if count == PARAMETERS {
@@ -142,7 +159,7 @@ pub fn fit_visibility_component(
     Ok(VisibilityComponentFit {
         parameters,
         formal_errors,
-        component: fitted.component(&centre)?,
+        component: fitted.component(centre)?,
     })
 }
 
@@ -170,26 +187,39 @@ fn fit_phase_centre(
         };
         let keys = (array, row.data_desc_id);
         let time = row.time_mjd_seconds;
+        if !time.is_finite() {
+            return Err(invalid("TIME must contain finite values"));
+        }
         if first.is_none_or(|(earliest_keys, earliest_time)| {
             keys < earliest_keys || (keys == earliest_keys && time < earliest_time)
         }) {
             first = Some((keys, time));
         }
     }
-    let epoch = first.expect("the fit has selected rows").1;
+    let epoch = first
+        .ok_or_else(|| invalid("no rows in the visibility fit selection"))?
+        .1;
+    let reference_time = field.time(field_id)?;
+    if !reference_time.is_finite() {
+        return Err(invalid("FIELD TIME must be finite"));
+    }
     let mut measured = DirectionColumn::phase_dir(field.table())
-        .get_direction_at(field_id, epoch - field.time(field_id)?)?;
+        .get_direction_at(field_id, epoch - reference_time)?;
     measured.set_reference(direction.refer());
     Ok(measured)
 }
 
 fn solve_model(
     mut model: FitModel,
-    _vary: [bool; PARAMETERS],
     iterations: usize,
     mut evaluate: impl FnMut(FitModel) -> MsResult<Equations>,
 ) -> MsResult<(FitModel, Equations)> {
     let mut previous = evaluate(model)?;
+    if !previous.chi_square.is_finite() {
+        return Err(invalid(
+            "visibility model fit encountered non-finite chi-square",
+        ));
+    }
     let mut damping = 0.001;
     let mut accepted = 0;
     // UVMod limits retries as well as accepted steps.
@@ -208,7 +238,15 @@ fn solve_model(
             continue;
         };
         let trial = model.update(delta.try_into().expect("one step per parameter"));
+        if !trial.is_valid() {
+            damping *= 10.0;
+            continue;
+        }
         let attempted = evaluate(trial)?;
+        if !attempted.chi_square.is_finite() {
+            damping *= 10.0;
+            continue;
+        }
         // UVMod accepts improvements and tolerates rounding at the same chi-square.
         let increase = attempted.chi_square - previous.chi_square;
         if increase < f64::EPSILON {
@@ -230,6 +268,25 @@ struct FitModel {
 }
 
 impl FitModel {
+    fn is_valid(self) -> bool {
+        if !self.values.iter().all(|value| value.is_finite()) {
+            return false;
+        }
+        if self.shape == VisibilityFitShape::Point {
+            return true;
+        }
+        let major = self.values[3] * ARCSECOND_RAD;
+        let minor = major * self.values[4];
+        self.values[3] > 0.0
+            && self.values[4] > 0.0
+            && self.values[4] <= 1.0
+            && major.is_finite()
+            && minor.is_finite()
+            && major > 0.0
+            && minor > 0.0
+            && minor <= major
+    }
+
     fn shape_at(self, direction: MDirection) -> MsResult<ComponentShape> {
         if self.shape == VisibilityFitShape::Point {
             return Ok(ComponentShape::point(direction));
@@ -275,7 +332,7 @@ impl FitModel {
     fn update(self, mut delta: [f64; PARAMETERS]) -> Self {
         if self.shape != VisibilityFitShape::Point {
             for index in [3, 4] {
-                if delta[index] < -self.values[index] {
+                if delta[index] <= -0.9 * self.values[index] {
                     delta[index] = -0.9 * self.values[index];
                 }
             }
@@ -283,7 +340,7 @@ impl FitModel {
         let mut values = std::array::from_fn(|index| self.values[index] + delta[index]);
         if self.shape != VisibilityFitShape::Point {
             values[4] = values[4].min(1.0);
-            if values[5] < -FRAC_PI_2 || values[5] > FRAC_PI_2 {
+            if values[5].is_finite() && (values[5] < -FRAC_PI_2 || values[5] > FRAC_PI_2) {
                 values[5] = (values[5] + FRAC_PI_2).rem_euclid(PI) - FRAC_PI_2;
             }
         }
@@ -299,14 +356,21 @@ impl FitModel {
         let scale = ARCSECOND_RAD * (TAU / LIGHT_SPEED) * frequency;
         let dx = coordinates[0] * scale;
         let dy = coordinates[1] * scale;
-        let unit_flux = Complex64::from_polar(shape, dx * self.values[1] + dy * self.values[2]);
+        let phase = Complex64::from_polar(1.0, dx * self.values[1] + dy * self.values[2]);
+        let unit_flux = phase * shape;
         let predicted = unit_flux * self.values[0];
         let mut slopes = [Complex64::new(0.0, 0.0); PARAMETERS];
         slopes[0] = unit_flux;
         slopes[1] = Complex64::new(0.0, dx) * predicted;
         slopes[2] = Complex64::new(0.0, dy) * predicted;
         if self.shape != VisibilityFitShape::Point {
-            self.shape_derivatives(dx / TAU, dy / TAU, predicted, &mut slopes);
+            self.shape_derivatives(
+                dx / TAU,
+                dy / TAU,
+                predicted,
+                phase * self.values[0],
+                &mut slopes,
+            );
         }
         (predicted, slopes)
     }
@@ -316,6 +380,7 @@ impl FitModel {
         u: f64,
         v: f64,
         predicted: Complex64,
+        unshaped: Complex64,
         slopes: &mut [Complex64; PARAMETERS],
     ) {
         let (sin, cos) = self.values[5].sin_cos();
@@ -324,17 +389,25 @@ impl FitModel {
         let ratio = self.values[4];
         let d_major = PI * (x * ratio).hypot(y);
         let radius = self.values[3] * d_major;
-        if radius == 0.0 {
+        if !radius.is_finite() || radius == 0.0 {
             return;
         }
-        let slope = match self.shape {
-            VisibilityFitShape::Gaussian => -radius / (2.0 * LN_2),
-            // UVMod multiplies its disk derivative by the current model.
-            VisibilityFitShape::Disk => -2.0 * libm::jn(2, radius) / radius,
+        // For a uniform disk, d/dr [2 J1(r) / r] = -2 J2(r) / r directly
+        // differentiates the shape factor without an extra factor of shape
+        // (unlike Gaussian where d/dr exp(-r^2 / 4 ln 2) = (-r / 2 ln 2) * shape).
+        let derivative = match self.shape {
+            VisibilityFitShape::Gaussian => predicted * (-radius / (2.0 * LN_2)),
+            VisibilityFitShape::Disk => {
+                let disk_slope = if radius <= 1.0e-8 {
+                    -0.25 * radius
+                } else {
+                    -2.0 * libm::jn(2, radius) / radius
+                };
+                unshaped * disk_slope
+            }
             VisibilityFitShape::Point => unreachable!("point components have no axes"),
         };
         let square = (PI * self.values[3]).powi(2);
-        let derivative = predicted * slope;
         slopes[3] = derivative * d_major;
         slopes[4] = derivative * (square * ratio * x * x / radius);
         slopes[5] = derivative * (square * (1.0 - ratio * ratio) * x * y / radius);
@@ -420,30 +493,8 @@ pub fn fit_visibility_component_msv4(
     use casa_ms::observation_io::with_calibration_observation;
     use casa_observation::ObservationError;
 
-    let count = request.shape.count();
-    if request.initial.len() != count || request.initial.iter().any(|number| !number.is_finite()) {
-        return Err(ObservationError::InvalidRequest {
-            reason: format!("the component needs {count} finite parameter values"),
-        });
-    }
-    if request
-        .vary
-        .get(count..)
-        .is_some_and(|extra| extra.contains(&false))
-    {
-        return Err(ObservationError::InvalidRequest {
-            reason: "varypar selects a parameter outside the component".into(),
-        });
-    }
-    let mut values = [0.0; PARAMETERS];
-    values[..count].copy_from_slice(request.initial);
-    values[5] = values[5].to_radians();
-    let vary =
-        std::array::from_fn(|index| index < count && request.vary.get(index) != Some(&false));
-    let model = FitModel {
-        shape: request.shape,
-        values,
-    };
+    let (model, vary, count) = prepare_fit_request(&request)
+        .map_err(|reason| ObservationError::InvalidRequest { reason })?;
 
     with_calibration_observation(
         path,
@@ -464,28 +515,21 @@ pub fn fit_visibility_component_msv4(
             let (fitted, equations) = if request.iterations < 0 {
                 (model, Equations::default())
             } else {
-                solve_model(model, vary, request.iterations as usize, evaluate).map_err(|err| {
+                let iterations = usize::try_from(request.iterations).map_err(|err| {
+                    ObservationError::InvalidRequest {
+                        reason: err.to_string(),
+                    }
+                })?;
+                solve_model(model, iterations, evaluate).map_err(|err| {
                     ObservationError::InvalidRequest {
                         reason: err.to_string(),
                     }
                 })?
             };
-            let mut parameters = fitted.values[..count].to_vec();
-            let mut formal_errors = equations.formal_errors(&vary[..count]);
-            if count == PARAMETERS {
-                parameters[5] = parameters[5].to_degrees();
-                formal_errors[5] = formal_errors[5].to_degrees();
-            }
-            let component =
-                fitted
-                    .component(&centre)
-                    .map_err(|err| ObservationError::InvalidRequest {
-                        reason: err.to_string(),
-                    })?;
-            Ok(VisibilityComponentFit {
-                parameters,
-                formal_errors,
-                component,
+            build_fit_result(fitted, &equations, &vary, count, &centre).map_err(|err| {
+                ObservationError::InvalidRequest {
+                    reason: err.to_string(),
+                }
             })
         },
     )?
@@ -551,6 +595,9 @@ fn resolve_msv4_fit_context(
             reason: "visibility model fitting requires a single field".into(),
         });
     }
+    let field_index = usize::try_from(field_id).map_err(|_| ObservationError::InvalidRequest {
+        reason: "negative FIELD_ID".into(),
+    })?;
     let field_table = input
         .subtables
         .field()
@@ -558,7 +605,7 @@ fn resolve_msv4_fit_context(
             reason: err.to_string(),
         })?;
     if field_table
-        .num_poly(field_id as usize)
+        .num_poly(field_index)
         .map_err(|err| ObservationError::InvalidRequest {
             reason: err.to_string(),
         })?
@@ -568,7 +615,7 @@ fn resolve_msv4_fit_context(
             what: "MSv4 uvmodelfit does not support polynomial FIELD phase centers",
         });
     }
-    let centre = raw_field_phase_direction(input.subtables, field_id as usize).map_err(|err| {
+    let centre = raw_field_phase_direction(input.subtables, field_index).map_err(|err| {
         ObservationError::InvalidRequest {
             reason: err.to_string(),
         }
@@ -595,12 +642,19 @@ fn accumulate_msv4_equations(
     let mut equations = Equations::default();
     for &id in selected_partitions {
         let partition = catalogue.partition(id);
+        let n_corr = partition.correlations.len();
+        if n_corr == 0 {
+            continue;
+        }
         let data_group = if partition.data_group("corrected").is_some() {
             "corrected"
         } else {
             "base"
         };
         let parallel = &parallel_by_partition[&id];
+        if parallel.is_empty() {
+            continue;
+        }
         let request = AccessRequest {
             partitions: vec![id],
             data_group: data_group.to_owned(),
@@ -624,13 +678,38 @@ fn accumulate_msv4_equations(
         };
         let mut traversal = input.observation.bind_read(&request).map_err(invalid)?;
         let mut buffers = BatchBuffers::default();
-        while let Some(ReadEvent::Batch(batch)) = traversal.next(&mut buffers).map_err(invalid)? {
-            let vals = batch.group.values.expect("values requested");
-            let flags = batch.group.flags.expect("flags requested");
-            let weights = batch.group.weights.expect("weights requested");
-            let uvw = batch.group.uvw.expect("uvw requested");
-            let per_time = batch.samples_per_time().max(1);
+        while let Some(event) = traversal.next(&mut buffers).map_err(invalid)? {
+            let ReadEvent::Batch(batch) = event else {
+                continue;
+            };
+            let vals = batch
+                .group
+                .values
+                .ok_or_else(|| invalid("MSv4 batch missing visibility values"))?;
+            let flags = batch
+                .group
+                .flags
+                .ok_or_else(|| invalid("MSv4 batch missing FLAG values"))?;
+            let weights = batch
+                .group
+                .weights
+                .ok_or_else(|| invalid("MSv4 batch missing WEIGHT values"))?;
+            let uvw = batch
+                .group
+                .uvw
+                .ok_or_else(|| invalid("MSv4 batch missing UVW values"))?;
+            let [_, batch_chans, batch_corrs] = batch.shape();
             let frequencies = &partition.frequencies_hz;
+            if batch_chans != frequencies.len()
+                || batch_corrs != n_corr
+                || parallel.iter().any(|&c| c >= batch_corrs)
+            {
+                return Err(invalid(
+                    "MSv4 batch shape disagrees with partition metadata",
+                ));
+            }
+            let per_time = batch.samples_per_time().max(1);
+            let uvw_metres = uvw.metres();
             for time_index in 0..batch.times() {
                 if !resolved.holds_scan(batch.scan.map(|scans| scans[time_index])) {
                     continue;
@@ -647,13 +726,14 @@ fn accumulate_msv4_equations(
                     {
                         continue;
                     }
-                    let n_corr = partition.correlations.len();
-                    let uvw_metres = uvw.metres();
                     let coord = [
                         uvw_metres[[sample, 0]],
                         uvw_metres[[sample, 1]],
                         uvw_metres[[sample, 2]],
                     ];
+                    if !coord.iter().all(|v| v.is_finite()) {
+                        continue;
+                    }
                     let baseline_transform = transform.at_baseline(coord);
                     for (chan, &frequency) in frequencies.iter().enumerate() {
                         if flags.slice(s![sample, chan, ..]).iter().any(|&f| f) {
@@ -661,7 +741,7 @@ fn accumulate_msv4_equations(
                         }
                         let w_first = weights[[sample, chan, 0]];
                         let w_last = weights[[sample, chan, n_corr - 1]];
-                        let weight = f64::from((w_first + w_last) * 0.5);
+                        let weight = 0.5 * f64::from(w_first) + 0.5 * f64::from(w_last);
                         if !weight.is_finite() || weight <= 0.0 {
                             continue;
                         }
@@ -671,6 +751,9 @@ fn accumulate_msv4_equations(
                         let (predicted, slopes) = trial.derivatives(coord, frequency, shape);
                         for &corr in parallel {
                             let value = vals[[sample, chan, corr]];
+                            if !value.is_finite() {
+                                continue;
+                            }
                             let measured = Complex64::new(f64::from(value.re), f64::from(value.im));
                             equations.add(measured - predicted, &slopes, weight, vary);
                         }
@@ -685,4 +768,224 @@ fn accumulate_msv4_equations(
         ));
     }
     Ok(equations)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn eval_model(model: FitModel, uvw: [f64; 3], frequency: f64) -> Complex64 {
+        let shape = model
+            .transform()
+            .unwrap()
+            .at_baseline(uvw)
+            .at_frequency(frequency)
+            .unwrap();
+        model.derivatives(uvw, frequency, shape).0
+    }
+
+    #[test]
+    fn analytic_jacobian_matches_finite_differences_for_point_gaussian_and_disk_past_null() {
+        let cases = [
+            (
+                VisibilityFitShape::Point,
+                [5.0, 2.0, -3.0, 0.0, 0.0, 0.0],
+                [120.0, -85.0, 15.0],
+                1.4e9,
+            ),
+            (
+                VisibilityFitShape::Gaussian,
+                [5.0, 0.5, -0.3, 150.0, 0.6, 30.0_f64.to_radians()],
+                [120.0, -85.0, 15.0],
+                1.0e9,
+            ),
+            // Resolved disk past the first Bessel zero (R > 3.8317, negative shape factor).
+            (
+                VisibilityFitShape::Disk,
+                [5.0, 0.5, -0.3, 1000.0, 0.6, 30.0_f64.to_radians()],
+                [120.0, -85.0, 15.0],
+                1.0e9,
+            ),
+        ];
+        for (shape, values, uvw, freq) in cases {
+            let model = FitModel { shape, values };
+            let factor = model
+                .transform()
+                .unwrap()
+                .at_baseline(uvw)
+                .at_frequency(freq)
+                .unwrap();
+            if shape == VisibilityFitShape::Disk {
+                assert!(factor < 0.0, "test point must lie past first Bessel null");
+            }
+            let (_, slopes) = model.derivatives(uvw, freq, factor);
+            let count = shape.count();
+            for index in 0..count {
+                let eps = 1.0e-6 * values[index].abs().max(1.0);
+                let mut plus = model;
+                let mut minus = model;
+                plus.values[index] += eps;
+                minus.values[index] -= eps;
+                let numeric =
+                    (eval_model(plus, uvw, freq) - eval_model(minus, uvw, freq)) / (2.0 * eps);
+                let error = (slopes[index] - numeric).norm();
+                let scale = numeric.norm().max(1.0);
+                assert!(
+                    error / scale < 1.0e-6,
+                    "shape={shape:?} param={index} analytic={:?} numeric={:?} rel={}",
+                    slopes[index],
+                    numeric,
+                    error / scale
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn disk_fit_converges_past_first_bessel_null_with_exact_formal_errors() {
+        let truth = FitModel {
+            shape: VisibilityFitShape::Disk,
+            values: [5.0, 0.5, -0.3, 1000.0, 0.6, 30.0_f64.to_radians()],
+        };
+        let baselines = [
+            [50.0, 80.0, 0.0],
+            [120.0, -30.0, 0.0],
+            [-40.0, 110.0, 0.0],
+            [70.0, -110.0, 0.0],
+            [-90.0, 30.0, 0.0],
+            [-160.0, 140.0, 0.0],
+        ];
+        let freqs = [1.0e9, 1.01e9, 1.02e9, 1.03e9];
+        let weight = 4.0;
+        let data: Vec<_> = baselines
+            .iter()
+            .flat_map(|&uvw| {
+                freqs
+                    .iter()
+                    .map(move |&freq| (uvw, freq, eval_model(truth, uvw, freq)))
+            })
+            .collect();
+        let vary = [true; PARAMETERS];
+        let initial = FitModel {
+            shape: VisibilityFitShape::Disk,
+            values: [4.5, 0.4, -0.2, 900.0, 0.55, 25.0_f64.to_radians()],
+        };
+        let (fitted, equations) = solve_model(initial, 20, |trial| {
+            let transform = trial.transform()?;
+            let mut eq = Equations::default();
+            for &(uvw, freq, measured) in &data {
+                let shape = transform
+                    .at_baseline(uvw)
+                    .at_frequency(freq)
+                    .map_err(invalid)?;
+                let (predicted, slopes) = trial.derivatives(uvw, freq, shape);
+                // Two parallel polarizations per sample, matching CASA's accumulation.
+                for _ in 0..2 {
+                    eq.add(measured - predicted, &slopes, weight, &vary);
+                }
+            }
+            Ok(eq)
+        })
+        .unwrap();
+        assert!(
+            equations.chi_square < 1.0e-18,
+            "chi2={}",
+            equations.chi_square
+        );
+        for index in 0..PARAMETERS {
+            assert!(
+                (fitted.values[index] - truth.values[index]).abs() < 1.0e-6,
+                "param {index}: got {}, expected {}",
+                fitted.values[index],
+                truth.values[index]
+            );
+        }
+        let errors = equations.formal_errors(&vary);
+        assert!(errors.iter().all(|e| e.is_finite() && *e > 0.0));
+    }
+
+    #[test]
+    fn solve_model_damps_overshooting_step_to_zero_axes_without_aborting() {
+        let initial = FitModel {
+            shape: VisibilityFitShape::Gaussian,
+            values: [5.0, 0.0, 0.0, 10.0, 0.5, 0.0],
+        };
+        // Exact delta == -values[3] must stay strictly positive rather than zeroing the axis.
+        let stepped = initial.update([0.0, 0.0, 0.0, -10.0, -0.5, 0.0]);
+        assert!(stepped.is_valid());
+        assert!(stepped.values[3] > 0.0);
+        assert!(stepped.values[4] > 0.0);
+
+        // Non-finite PA step must not produce NaN via rem_euclid and is rejected by is_valid.
+        let overflowed = initial.update([0.0, 0.0, 0.0, f64::INFINITY, 0.0, f64::INFINITY]);
+        assert!(!overflowed.is_valid());
+    }
+
+    #[test]
+    fn formal_errors_handle_fixed_zero_hessian_and_singular_covariance() {
+        // Empty equations (e.g. niter < 0): varied -> 1.0, fixed -> 0.0.
+        let empty = Equations::default();
+        assert_eq!(
+            empty.formal_errors(&[true, false, true]),
+            vec![1.0, 0.0, 1.0]
+        );
+
+        // Exact rank-deficient 3x3 Hessian (col 1 == col 2) -> NaN formal errors.
+        let mut singular = Equations::default();
+        let slopes = [
+            Complex64::new(1.0, 0.0),
+            Complex64::new(0.0, 2.0),
+            Complex64::new(0.0, 2.0),
+            Complex64::ZERO,
+            Complex64::ZERO,
+            Complex64::ZERO,
+        ];
+        singular.add(
+            Complex64::ZERO,
+            &slopes,
+            4.0,
+            &[true, true, true, false, false, false],
+        );
+        let errs = singular.formal_errors(&[true, true, true]);
+        assert!(errs.iter().all(|e| e.is_nan()));
+    }
+
+    #[test]
+    fn solve_model_rejects_non_finite_trial_and_recovers() {
+        let initial = FitModel {
+            shape: VisibilityFitShape::Point,
+            values: [2.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        };
+        let vary = [true, false, false, false, false, false];
+        let mut calls = 0usize;
+        let (fitted, eq) = solve_model(initial, 5, |trial| {
+            calls += 1;
+            let mut eq = Equations::default();
+            if calls == 2 {
+                // Simulate a bad trial evaluation returning NaN chi-square; solver must damp and retry.
+                eq.chi_square = f64::NAN;
+                eq.sum_weight = 1.0;
+                return Ok(eq);
+            }
+            let slopes = [
+                Complex64::new(1.0, 0.0),
+                Complex64::ZERO,
+                Complex64::ZERO,
+                Complex64::ZERO,
+                Complex64::ZERO,
+                Complex64::ZERO,
+            ];
+            let measured = Complex64::new(5.0, 0.0);
+            let predicted = Complex64::new(trial.values[0], 0.0);
+            eq.add(measured - predicted, &slopes, 4.0, &vary);
+            Ok(eq)
+        })
+        .unwrap();
+        assert!(
+            (fitted.values[0] - 5.0).abs() < 1.0e-5,
+            "got {}",
+            fitted.values[0]
+        );
+        assert!(eq.chi_square.is_finite() && eq.chi_square < 1.0e-10);
+    }
 }

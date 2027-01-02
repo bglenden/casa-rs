@@ -233,11 +233,10 @@ impl<'a> VisibilityWriteRecord<'a> {
                 .checked_add(field.bytes_per_row)
                 .ok_or_else(|| input("putdata row size overflow"))
         })?;
-        let mut resources =
-            MeasurementSetWriteResources::from_system_memory(1).map_err(write_error)?;
-        resources.available_bytes = resources
-            .available_bytes
-            .min(TARGET_BATCH_BYTES.max(bytes_per_row));
+        let resources = bounded_write_resources(
+            MeasurementSetWriteResources::from_system_memory(1).map_err(write_error)?,
+            bytes_per_row,
+        )?;
         let plan = MeasurementSetWritePlan::selected_row_mutation(rows.clone(), plans, resources)
             .map_err(write_error)?;
         if self.polarization.is_some() || self.columns.iter().any(|field| field.channels.is_some())
@@ -276,6 +275,9 @@ impl<'a> VisibilityWriteRecord<'a> {
     pub fn write_memory_records(ms: &mut MeasurementSet, records: &[Self]) -> MsResult<()> {
         let mut updates = Vec::new();
         for record in records {
+            if record.columns.is_empty() {
+                continue;
+            }
             let targets = record
                 .rows
                 .iter()
@@ -377,6 +379,19 @@ impl<'a> VisibilityWriteRecord<'a> {
     }
 }
 
+fn bounded_write_resources(
+    mut resources: MeasurementSetWriteResources,
+    bytes_per_row: usize,
+) -> MsResult<MeasurementSetWriteResources> {
+    let minimum_budget = bytes_per_row
+        .checked_add(resources.tiled_column_buffer_bytes)
+        .ok_or_else(|| input("putdata row size overflow"))?;
+    resources.available_bytes = resources
+        .available_bytes
+        .min(TARGET_BATCH_BYTES.max(minimum_budget));
+    Ok(resources)
+}
+
 fn write_error(error: MeasurementSetWriteError) -> MsError {
     input(error.to_string())
 }
@@ -470,6 +485,16 @@ fn row_column_plan(
             "putdata physical column {name} has an incompatible type or shape"
         )));
     }
+    if column != Column::Flag
+        && layouts.iter().any(|layout| {
+            matches!(
+                layout.polarization(field),
+                Some(WritePolarization::Converted { .. })
+            )
+        })
+    {
+        return Err(input("putdataold can only invert a converted FLAG"));
+    }
     if layouts.iter().any(|layout| {
         layout.projected_shape(field)[..rank] != shape[..rank]
             || field.channels.is_some_and(|channels| {
@@ -561,13 +586,19 @@ fn patch_recorded_cells(
         return Ok(());
     }
     let old = read_projected_originals(table, name, rows, layouts, field)?;
-    for ((mut original, layout), value) in old.into_iter().zip(layouts).zip(values) {
+    for ((original, layout), value) in old.into_iter().zip(layouts).zip(values) {
         if !layout.patches(field) {
             continue;
         }
-        let previous = original.as_mut().expect("projected original was validated");
-        patch_recorded_cell(previous, value, layout.polarization(field), field.channels)?;
-        *value = original.expect("original cell was available");
+        let mut previous =
+            original.ok_or_else(|| input(format!("putdata recorded {name} cell is undefined")))?;
+        patch_recorded_cell(
+            &mut previous,
+            value,
+            layout.polarization(field),
+            field.channels,
+        )?;
+        *value = previous;
     }
     Ok(())
 }
@@ -659,5 +690,213 @@ fn input_cell<'a, T>(
         values
             .index_axis(Axis(rank + 1), time)
             .index_axis_move(Axis(rank), baseline)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use casa_coordinates::StokesType;
+    use casa_core::{Complex32, PrimitiveType, RecordField, Value};
+    use casa_ms::{
+        ColumnDef, ColumnKind, MeasurementSetBuilder, OptionalMainColumn, SubtableId, schema,
+    };
+    use ndarray::ShapeBuilder;
+
+    use super::*;
+
+    #[test]
+    fn bounded_write_resources_reserves_tiled_buffer_for_large_rows() {
+        let tiled = 8 * 1024 * 1024;
+        let large_row = 30 * 1024 * 1024;
+        let col = MeasurementSetWriteColumnPlan {
+            name: "DATA".to_owned(),
+            bytes_per_row: large_row,
+            mode: MeasurementSetColumnWriteMode::Replace,
+            storage_manager: MeasurementSetColumnStorage::Persisted,
+            tile_shape: None,
+            create_source_column: None,
+        };
+        let ample = MeasurementSetWriteResources {
+            available_bytes: 512 * 1024 * 1024,
+            maximum_live_batches: 1,
+            tiled_column_buffer_bytes: tiled,
+        };
+        let bounded = bounded_write_resources(ample, large_row).unwrap();
+        assert_eq!(bounded.available_bytes, large_row + tiled);
+        let plan =
+            MeasurementSetWritePlan::selected_row_mutation(vec![0], vec![col.clone()], bounded)
+                .expect("large row should fit with ample RAM");
+        assert_eq!(plan.batch_rows(), 1);
+
+        let tight = MeasurementSetWriteResources {
+            available_bytes: 32 * 1024 * 1024,
+            maximum_live_batches: 1,
+            tiled_column_buffer_bytes: tiled,
+        };
+        let bounded_tight = bounded_write_resources(tight, large_row).unwrap();
+        assert!(
+            MeasurementSetWritePlan::selected_row_mutation(vec![0], vec![col], bounded_tight)
+                .is_err()
+        );
+        assert!(bounded_write_resources(ample, usize::MAX).is_err());
+    }
+
+    fn minimal_two_corr_ms(path: &std::path::Path) -> MeasurementSet {
+        let mut ms = MeasurementSet::create(
+            path,
+            MeasurementSetBuilder::new().with_main_column(OptionalMainColumn::Data),
+        )
+        .unwrap();
+        let freqs = ArrayValue::Float64(
+            ArrayD::from_shape_vec(vec![4], vec![1.0e9, 1.001e9, 1.002e9, 1.003e9]).unwrap(),
+        );
+        let widths = ArrayValue::Float64(ArrayD::from_shape_vec(vec![4], vec![1.0e6; 4]).unwrap());
+        ms.subtable_mut(SubtableId::SpectralWindow)
+            .unwrap()
+            .add_row(RecordValue::new(vec![
+                RecordField::new("NUM_CHAN", Value::Scalar(ScalarValue::Int32(4))),
+                RecordField::new("NAME", Value::Scalar(ScalarValue::String("SPW0".into()))),
+                RecordField::new("REF_FREQUENCY", Value::Scalar(ScalarValue::Float64(1.0e9))),
+                RecordField::new(
+                    "TOTAL_BANDWIDTH",
+                    Value::Scalar(ScalarValue::Float64(4.0e6)),
+                ),
+                RecordField::new("CHAN_FREQ", Value::Array(freqs)),
+                RecordField::new("CHAN_WIDTH", Value::Array(widths.clone())),
+                RecordField::new("EFFECTIVE_BW", Value::Array(widths.clone())),
+                RecordField::new("RESOLUTION", Value::Array(widths)),
+                RecordField::new("MEAS_FREQ_REF", Value::Scalar(ScalarValue::Int32(5))),
+                RecordField::new("NET_SIDEBAND", Value::Scalar(ScalarValue::Int32(1))),
+                RecordField::new("FREQ_GROUP", Value::Scalar(ScalarValue::Int32(0))),
+                RecordField::new(
+                    "FREQ_GROUP_NAME",
+                    Value::Scalar(ScalarValue::String(String::new())),
+                ),
+                RecordField::new("IF_CONV_CHAIN", Value::Scalar(ScalarValue::Int32(0))),
+                RecordField::new("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
+            ]))
+            .unwrap();
+        ms.subtable_mut(SubtableId::Polarization)
+            .unwrap()
+            .add_row(RecordValue::new(vec![
+                RecordField::new("NUM_CORR", Value::Scalar(ScalarValue::Int32(2))),
+                RecordField::new(
+                    "CORR_TYPE",
+                    Value::Array(ArrayValue::Int32(
+                        ArrayD::from_shape_vec(vec![2], vec![5, 8]).unwrap(),
+                    )),
+                ),
+                RecordField::new(
+                    "CORR_PRODUCT",
+                    Value::Array(ArrayValue::Int32(
+                        ArrayD::from_shape_vec(vec![2, 2], vec![0, 0, 1, 1]).unwrap(),
+                    )),
+                ),
+                RecordField::new("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
+            ]))
+            .unwrap();
+        ms.subtable_mut(SubtableId::DataDescription)
+            .unwrap()
+            .add_row(RecordValue::new(vec![
+                RecordField::new("SPECTRAL_WINDOW_ID", Value::Scalar(ScalarValue::Int32(0))),
+                RecordField::new("POLARIZATION_ID", Value::Scalar(ScalarValue::Int32(0))),
+                RecordField::new("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
+            ]))
+            .unwrap();
+        let main_schema = ms.main_table().schema().unwrap().clone();
+        let all_cols: Vec<&ColumnDef> = schema::main_table::REQUIRED_COLUMNS
+            .iter()
+            .chain(schema::main_table::OPTIONAL_COLUMNS.iter())
+            .collect();
+        let fields: Vec<RecordField> = main_schema
+            .columns()
+            .iter()
+            .map(|col| {
+                let value = match col.name() {
+                    "ANTENNA1" => Value::Scalar(ScalarValue::Int32(0)),
+                    "ANTENNA2" => Value::Scalar(ScalarValue::Int32(1)),
+                    "TIME" | "TIME_CENTROID" => Value::Scalar(ScalarValue::Float64(100.0)),
+                    "EXPOSURE" | "INTERVAL" => Value::Scalar(ScalarValue::Float64(10.0)),
+                    "UVW" => Value::Array(ArrayValue::Float64(
+                        ArrayD::from_shape_vec(vec![3], vec![1.0, 2.0, 3.0]).unwrap(),
+                    )),
+                    "DATA" => Value::Array(ArrayValue::Complex32(
+                        ArrayD::from_shape_vec(IxDyn(&[2, 4]).f(), vec![Complex32::ONE; 8])
+                            .unwrap(),
+                    )),
+                    "FLAG" => Value::Array(ArrayValue::Bool(
+                        ArrayD::from_shape_vec(IxDyn(&[2, 4]).f(), vec![false; 8]).unwrap(),
+                    )),
+                    "WEIGHT" | "SIGMA" => Value::Array(ArrayValue::Float32(
+                        ArrayD::from_shape_vec(vec![2], vec![1.0, 1.0]).unwrap(),
+                    )),
+                    "FLAG_CATEGORY" => Value::Array(ArrayValue::Bool(
+                        ArrayD::from_shape_vec(vec![1, 4, 2], vec![false; 8]).unwrap(),
+                    )),
+                    _ => {
+                        let def = all_cols.iter().find(|c| c.name == col.name()).unwrap();
+                        match def.column_kind {
+                            ColumnKind::Scalar => match def.data_type {
+                                PrimitiveType::Int32 => Value::Scalar(ScalarValue::Int32(0)),
+                                PrimitiveType::Float64 => Value::Scalar(ScalarValue::Float64(0.0)),
+                                PrimitiveType::Bool => Value::Scalar(ScalarValue::Bool(false)),
+                                _ => Value::Scalar(ScalarValue::Int32(0)),
+                            },
+                            _ => Value::Array(ArrayValue::Bool(
+                                ArrayD::from_shape_vec(vec![0], vec![]).unwrap(),
+                            )),
+                        }
+                    }
+                };
+                RecordField::new(col.name(), value)
+            })
+            .collect();
+        ms.main_table_mut()
+            .add_row(RecordValue::new(fields))
+            .unwrap();
+        ms.save().unwrap();
+        MeasurementSet::open(path).unwrap()
+    }
+
+    #[test]
+    fn prepare_part_rejects_converted_polarization_on_non_flag_before_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let ms = minimal_two_corr_ms(&dir.path().join("converted.ms"));
+        let pol = VisibilityPolarization::converted(&ms, vec![StokesType::I]).unwrap();
+        let stokes_data =
+            ArrayD::from_shape_vec(IxDyn(&[1, 4, 1]).f(), vec![Complex32::ONE; 4]).unwrap();
+        let items = RecordValue::new(vec![RecordField::new(
+            "data",
+            Value::Array(ArrayValue::Complex32(stokes_data)),
+        )]);
+        let record = VisibilityWriteRecord::new(
+            ms.main_table(),
+            vec![0],
+            items,
+            VisibilityWriteOptions {
+                polarization: Some(&pol),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let err = record
+            .prepare_part(&ms, vec![(0, 0)], vec!["DATA".to_owned()])
+            .err()
+            .expect("Converted DATA must be rejected during prepare_part");
+        assert!(err.to_string().contains("converted FLAG"), "{err}");
+    }
+
+    #[test]
+    fn write_memory_records_skips_empty_column_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ms = minimal_two_corr_ms(&dir.path().join("empty_cols.ms"));
+        let empty = VisibilityWriteRecord::new(
+            ms.main_table(),
+            vec![0],
+            RecordValue::default(),
+            VisibilityWriteOptions::default(),
+        )
+        .unwrap();
+        VisibilityWriteRecord::write_memory_records(&mut ms, &[empty]).unwrap();
     }
 }

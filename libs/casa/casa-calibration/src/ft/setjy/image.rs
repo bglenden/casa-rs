@@ -27,6 +27,8 @@ pub struct ImageFrequencies {
     pub first_window_reference: FrequencyRef,
 }
 
+const MAX_FREQUENCY_SAMPLES: usize = 1_048_576;
+
 impl ImageFrequencies {
     /// Builds the model grid from a positive lower frequency, upper frequency, and step in hertz.
     /// Invalid ranges and nonfinite or oversized grids return an error.
@@ -36,12 +38,21 @@ impl ImageFrequencies {
         step: f64,
         first_window_reference: FrequencyRef,
     ) -> MsResult<Self> {
-        let span = max - min;
-        let intervals = (span / step).ceil();
         if !min.is_finite()
             || min <= 0.
-            || !intervals.is_finite()
-            || !(0. ..i32::MAX as f64).contains(&intervals)
+            || !max.is_finite()
+            || max < min
+            || !step.is_finite()
+            || step <= 0.
+        {
+            return Err(invalid(
+                "invalid setjy image frequency range or channel width",
+            ));
+        }
+        let span = max - min;
+        let intervals = (span / step).ceil();
+        if !intervals.is_finite()
+            || !(0. ..=(MAX_FREQUENCY_SAMPLES - 1) as f64).contains(&intervals)
         {
             return Err(invalid(
                 "invalid setjy image frequency range or channel width",
@@ -50,27 +61,46 @@ impl ImageFrequencies {
         let samples = match intervals as usize {
             0 => vec![min],
             1 => vec![min, max],
-            2 => vec![min - step, min, min + step],
+            // Match CASA's three-point SetJyGridFT stencil when min - step stays positive;
+            // otherwise keep three positive ascending samples across [min, max].
+            2 if min > step => vec![min - step, min, min + step],
+            2 => vec![min, min + 0.5 * span, max],
             intervals => (0..=intervals)
                 .map(|index| min + index as f64 * step)
                 .collect(),
         };
-        Ok(Self {
+        let grid = Self {
             samples,
             span,
             first_window_reference,
-        })
+        };
+        grid.validate_samples()
+            .map_err(|_| invalid("invalid setjy image frequency range or channel width"))?;
+        Ok(grid)
     }
 
     /// Returns the CASA image scaling reference frequency in hertz, using the middle samples of the
     /// grid.
     pub fn center(&self) -> f64 {
         let count = self.samples.len();
+        if count == 0 {
+            return f64::NAN;
+        }
         let lower = self.samples[(count - 1) / 2];
         if count.is_multiple_of(2) && count <= 100 {
             return 0.5 * (lower + self.samples[count / 2]);
         }
         lower
+    }
+
+    fn validate_samples(&self) -> MsResult<()> {
+        if self.samples.is_empty()
+            || self.samples.iter().any(|hz| !hz.is_finite() || *hz <= 0.)
+            || !self.samples.windows(2).all(|pair| pair[0] < pair[1])
+        {
+            return Err(invalid("invalid setjy image frequency samples"));
+        }
+        Ok(())
     }
 
     fn record_scale(&self, model: &mut ImageModel, scales: &[f64]) {
@@ -109,6 +139,8 @@ pub fn calibrator_images(
     frame: &MeasFrame,
     scratch: bool,
 ) -> MsResult<(Vec<ImageModel>, Option<f64>)> {
+    frequencies.validate_samples()?;
+    validate_image_flux(&flux, frequencies.samples.len())?;
     let input = PagedImage::<f32>::open(path).map_err(invalid)?;
     let mut coordinates = input.coordinates().clone();
     let spectral_index = coordinates.find_coordinate(CoordinateType::Spectral);
@@ -128,17 +160,16 @@ pub fn calibrator_images(
     if !matches!((spectral_axis, stokes_axis), (2, 3) | (3, 2)) {
         return Err(invalid("the setjy image must have direction axes first"));
     }
-    let CoordinateModel::Spectral(spectral) = coordinates.coordinate(spectral_index) else {
-        unreachable!("spectral coordinate");
-    };
-    let rest = spectral.rest_frequency_hz().map_err(invalid)?;
     let planes = input.shape()[stokes_axis];
     let channels = input.shape()[spectral_axis];
+    if nx == 0 || ny == 0 || planes == 0 || channels == 0 {
+        return Err(invalid("the setjy image must have positive axis lengths"));
+    }
     let cube = channels > 1;
-    let direction = coordinates
+    let direction_index = coordinates
         .find_coordinate(CoordinateType::Direction)
         .ok_or_else(|| invalid("the setjy image has no direction coordinate"))?;
-    let CoordinateModel::Direction(direction) = coordinates.coordinate(direction) else {
+    let CoordinateModel::Direction(direction) = coordinates.coordinate(direction_index) else {
         unreachable!("direction coordinate");
     };
     let center = direction.reference_pixel();
@@ -147,49 +178,20 @@ pub fn calibrator_images(
     } else {
         calibrator_radius(path, direction)?
     };
-    let (output_spectral, input_pixels) = if cube {
-        if spectral_axis != 3 {
-            return Err(invalid("the spectral axis of a setjy cube must be last"));
-        }
-        let target = SpectralCoordinate::from_tabular(
-            frequencies.first_window_reference,
-            (0..frequencies.samples.len())
-                .map(|pixel| pixel as f64)
-                .collect(),
-            frequencies.samples.clone(),
-            frequencies.samples[0],
-            frequencies
-                .samples
-                .get(1)
-                .map_or(1., |hz| hz - frequencies.samples[0]),
-            0.,
-            rest,
-        )
-        .map_err(invalid)?;
-        let spectral = spectral_with_runtime(spectral)?;
-        let ratio = cube_frame_ratio(
-            &coordinates,
-            direction,
-            frequencies.first_window_reference,
-            spectral.frequency_ref(),
-            frame,
-        )?;
-        let input_pixels = frequencies
-            .samples
-            .iter()
-            .map(|&hz| spectral.pixel_at_frequency_hz(hz * ratio).map_err(invalid))
-            .collect::<MsResult<Vec<_>>>()?;
-        (target, input_pixels)
-    } else {
-        let target = SpectralCoordinate::new(
-            FrequencyRef::LSRK,
-            frequencies.center(),
-            (2. * frequencies.span).max(1.),
-            0.,
-            rest,
-        );
-        (target, vec![0.])
-    };
+    if radius.is_some() && (!center[0].is_finite() || !center[1].is_finite()) {
+        return Err(invalid(
+            "the setjy image direction reference pixel must be finite",
+        ));
+    }
+    let (output_spectral, input_pixels) = build_spectral_regrid(
+        &coordinates,
+        spectral_index,
+        spectral_axis,
+        direction,
+        cube,
+        frequencies,
+        frame,
+    )?;
     coordinates.replace_coordinate(spectral_index, output_spectral);
     if spectral_axis == 2 {
         let order = [0, 1, 3, 2];
@@ -311,6 +313,93 @@ pub fn calibrator_images(
     Ok((models, scalar_flux))
 }
 
+fn validate_image_flux(flux: &ImageFlux, sample_count: usize) -> MsResult<()> {
+    match flux {
+        ImageFlux::Constant(Some(jy)) if !jy.is_finite() || *jy < 0. => Err(invalid(
+            "the setjy image flux density must be finite and nonnegative",
+        )),
+        ImageFlux::PerChannel(Some(fluxes)) if fluxes.len() != sample_count => {
+            Err(invalid(format!(
+                "setjy per-channel flux count ({}) does not match frequency grid ({sample_count})",
+                fluxes.len()
+            )))
+        }
+        ImageFlux::PerChannel(Some(fluxes))
+            if fluxes.iter().any(|jy| !jy.is_finite() || *jy < 0.) =>
+        {
+            Err(invalid(
+                "the setjy image flux densities must be finite and nonnegative",
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn build_spectral_regrid(
+    coordinates: &casa_coordinates::CoordinateSystem,
+    spectral_index: usize,
+    spectral_axis: usize,
+    direction: &casa_coordinates::DirectionCoordinate,
+    cube: bool,
+    frequencies: &ImageFrequencies,
+    frame: &MeasFrame,
+) -> MsResult<(SpectralCoordinate, Vec<f64>)> {
+    let CoordinateModel::Spectral(spectral) = coordinates.coordinate(spectral_index) else {
+        unreachable!("spectral coordinate");
+    };
+    let rest = spectral.rest_frequency_hz().map_err(invalid)?;
+    if !cube {
+        let target = SpectralCoordinate::new(
+            FrequencyRef::LSRK,
+            frequencies.center(),
+            (2. * frequencies.span).max(1.),
+            0.,
+            rest,
+        );
+        return Ok((target, vec![0.]));
+    }
+    if spectral_axis != 3 {
+        return Err(invalid("the spectral axis of a setjy cube must be last"));
+    }
+    let target = SpectralCoordinate::from_tabular(
+        frequencies.first_window_reference,
+        (0..frequencies.samples.len())
+            .map(|pixel| pixel as f64)
+            .collect(),
+        frequencies.samples.clone(),
+        frequencies.samples[0],
+        frequencies
+            .samples
+            .get(1)
+            .map_or(1., |hz| hz - frequencies.samples[0]),
+        0.,
+        rest,
+    )
+    .map_err(invalid)?;
+    let spectral = spectral_with_runtime(spectral)?;
+    let ratio = cube_frame_ratio(
+        coordinates,
+        direction,
+        frequencies.first_window_reference,
+        spectral.frequency_ref(),
+        frame,
+    )?;
+    let input_pixels = frequencies
+        .samples
+        .iter()
+        .map(|&hz| {
+            let pixel = spectral
+                .pixel_at_frequency_hz(hz * ratio)
+                .map_err(invalid)?;
+            if !pixel.is_finite() {
+                return Err(invalid("non-finite spectral pixel in setjy cube regrid"));
+            }
+            Ok(pixel)
+        })
+        .collect::<MsResult<Vec<_>>>()?;
+    Ok((target, input_pixels))
+}
+
 fn cube_frame_ratio(
     coordinates: &casa_coordinates::CoordinateSystem,
     direction: &casa_coordinates::DirectionCoordinate,
@@ -344,9 +433,13 @@ fn cube_frame_ratio(
         .with_position(position)
         .with_direction(direction);
     // casacore retains the numerical world grid if no frequency machine can be built.
-    Ok(MFrequency::new(1., from)
+    let ratio = MFrequency::new(1., from)
         .convert_to(to, &frame)
-        .map_or(1., |frequency| frequency.hz()))
+        .map_or(1., |frequency| frequency.hz());
+    if !ratio.is_finite() || ratio <= 0. {
+        return Err(invalid("invalid setjy cube frequency conversion ratio"));
+    }
+    Ok(ratio)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -367,6 +460,9 @@ fn finish_image_flux(
     match flux {
         ImageFlux::Constant(Some(jy)) => {
             let scale = normalization(jy, sum)? as f32;
+            if !scale.is_finite() {
+                return Err(invalid("the setjy image flux scale overflowed f32"));
+            }
             if fuse_scale {
                 for (x, y, pol, mut pixels) in buffered_tiles {
                     pixels.mapv_inplace(|value| value * scale);
@@ -382,10 +478,18 @@ fn finish_image_flux(
         ImageFlux::Constant(None) => Ok((None, None)),
         ImageFlux::PerChannel(fluxes) => {
             let scales = match fluxes {
-                Some(fluxes) => fluxes
-                    .into_iter()
-                    .map(|jy| normalization(jy, sum))
-                    .collect::<MsResult<_>>()?,
+                Some(fluxes) => {
+                    if fluxes.len() != sample_count {
+                        return Err(invalid(format!(
+                            "setjy per-channel flux count ({}) does not match frequency grid ({sample_count})",
+                            fluxes.len()
+                        )));
+                    }
+                    fluxes
+                        .into_iter()
+                        .map(|jy| normalization(jy, sum))
+                        .collect::<MsResult<_>>()?
+                }
                 None => vec![1.; sample_count],
             };
             Ok((Some(scales), None))
@@ -414,12 +518,18 @@ fn scale_image(
 }
 
 fn normalization(jy: f64, sum: f64) -> MsResult<f64> {
-    if sum == 0. || !sum.is_finite() || !jy.is_finite() {
+    if sum == 0. || !sum.is_finite() || !jy.is_finite() || jy < 0. {
         return Err(invalid(
             "the setjy image needs finite nonzero Stokes I to normalize its flux",
         ));
     }
-    Ok(jy / sum)
+    let scale = jy / sum;
+    if !scale.is_finite() {
+        return Err(invalid(
+            "the setjy image flux scale overflowed finite precision",
+        ));
+    }
+    Ok(scale)
 }
 
 fn calibrator_radius(
@@ -443,7 +553,99 @@ fn calibrator_radius(
     let increment = Quantity::with_unit(direction.increment()[0], unit)
         .get_value_in(&radians)
         .map_err(invalid)?;
-    Ok(Some(
-        ((arcseconds * std::f64::consts::PI / (180. * 3600.) / increment.abs()) as f32).max(0.5),
-    ))
+    if !increment.is_finite() || increment == 0. {
+        return Err(invalid(
+            "the setjy image direction pixel increment must be finite and nonzero",
+        ));
+    }
+    let pixels = (arcseconds * std::f64::consts::PI / (180. * 3600.) / increment.abs()) as f32;
+    if !pixels.is_finite() {
+        return Err(invalid(
+            "the setjy image calibrator mask radius overflowed finite precision",
+        ));
+    }
+    Ok(Some(pixels.max(0.5)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_coordinates::{DirectionCoordinate, Projection, ProjectionType};
+    use casa_core::measures::direction::DirectionRef;
+
+    #[test]
+    fn image_frequencies_validates_bounds_and_two_interval_stencil() {
+        // Normal 2-interval grid matches CASA [min - step, min, min + step].
+        let normal = ImageFrequencies::new(1.35e9, 1.55e9, 100e6, FrequencyRef::LSRK).unwrap();
+        assert_eq!(normal.samples, vec![1.25e9, 1.35e9, 1.45e9]);
+
+        // Low-frequency 2-interval grid where min <= step avoids CASA's negative frequency bug.
+        let low = ImageFrequencies::new(50e6, 250e6, 100e6, FrequencyRef::LSRK).unwrap();
+        assert_eq!(low.samples, vec![50e6, 150e6, 250e6]);
+        assert!(low.samples.iter().all(|&hz| hz > 0.));
+
+        // Single-point, 1-interval, and multi-interval grids.
+        assert_eq!(
+            ImageFrequencies::new(1e9, 1e9, 10e6, FrequencyRef::LSRK)
+                .unwrap()
+                .samples,
+            vec![1e9]
+        );
+        assert_eq!(
+            ImageFrequencies::new(1e9, 1.1e9, 100e6, FrequencyRef::LSRK)
+                .unwrap()
+                .samples,
+            vec![1e9, 1.1e9]
+        );
+        assert_eq!(
+            ImageFrequencies::new(1e9, 1.3e9, 100e6, FrequencyRef::LSRK)
+                .unwrap()
+                .samples,
+            vec![1e9, 1.1e9, 1.2e9, 1.3e9]
+        );
+
+        // Reject negative step, max < min, infinite step, oversized OOM grids, and sub-ULP steps.
+        assert!(ImageFrequencies::new(2e9, 1e9, -0.5e9, FrequencyRef::LSRK).is_err());
+        assert!(ImageFrequencies::new(1e9, 1e9, -1.0, FrequencyRef::LSRK).is_err());
+        assert!(ImageFrequencies::new(1e9, 1e9, f64::INFINITY, FrequencyRef::LSRK).is_err());
+        assert!(ImageFrequencies::new(1e9, 2e9, 1.0, FrequencyRef::LSRK).is_err());
+        assert!(ImageFrequencies::new(1e9, 1e9 + 1e-6, 1e-12, FrequencyRef::LSRK).is_err());
+    }
+
+    #[test]
+    fn image_frequencies_center_and_flux_validation() {
+        let mut grid = ImageFrequencies::new(1e9, 1.1e9, 100e6, FrequencyRef::LSRK).unwrap();
+        assert_eq!(grid.center(), 1.05e9);
+        grid.samples.clear();
+        assert!(grid.center().is_nan());
+        assert!(grid.validate_samples().is_err());
+
+        assert!(validate_image_flux(&ImageFlux::Constant(Some(-1.0)), 2).is_err());
+        assert!(validate_image_flux(&ImageFlux::Constant(Some(f64::NAN)), 2).is_err());
+        assert!(validate_image_flux(&ImageFlux::PerChannel(Some(vec![1.0])), 2).is_err());
+        assert!(validate_image_flux(&ImageFlux::PerChannel(Some(vec![1.0, -0.1])), 2).is_err());
+        assert!(validate_image_flux(&ImageFlux::PerChannel(Some(vec![1.0, 2.0])), 2).is_ok());
+    }
+
+    #[test]
+    fn normalization_and_calibrator_radius_guard_extremes() {
+        assert!(normalization(1.0, 0.0).is_err());
+        assert!(normalization(1.0, f64::NAN).is_err());
+        assert!(normalization(-1.0, 2.0).is_err());
+        assert!(normalization(1e300, 1e-20).is_err());
+        assert!((normalization(6.0, 2.0).unwrap() - 3.0).abs() < 1e-12);
+
+        let zero_inc = DirectionCoordinate::new(
+            DirectionRef::J2000,
+            Projection::new(ProjectionType::SIN),
+            [0., 0.],
+            [0., 0.],
+            [0., 0.],
+        );
+        assert!(calibrator_radius(Path::new("3C286_L.im"), &zero_inc).is_err());
+        assert_eq!(
+            calibrator_radius(Path::new("3c286_lower.im"), &zero_inc).unwrap(),
+            None
+        );
+    }
 }

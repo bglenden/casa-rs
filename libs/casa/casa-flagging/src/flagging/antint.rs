@@ -133,10 +133,12 @@ pub(super) fn affected_rows(
     }
     .affected_rows(plan.rows_per_block.max(1), fail, |indices| {
         check_cancelled(cancellation)?;
-        if !indices.is_empty()
-            && let Some(bits) = column
-                .read_packed_bool_bits_uncached_with_session(indices, &mut tile_session)
-                .map_err(|error| fail(error.to_string()))?
+        if indices.is_empty() {
+            return Ok(AntintFlagBatch::Cells(Vec::new()));
+        }
+        if let Some(bits) = column
+            .read_packed_bool_bits_uncached_with_session(indices, &mut tile_session)
+            .map_err(|error| fail(error.to_string()))?
         {
             return Ok(AntintFlagBatch::Packed(bits));
         }
@@ -172,9 +174,18 @@ pub(super) fn affected_average_rows<'a>(
     sort_iterator_rows(&mut timed);
     let mut channels_by_description = BTreeMap::new();
     for row in &timed {
-        channels_by_description
-            .entry(row.description())
-            .or_insert_with(|| flags(row.row).shape()[1]);
+        let ddid = row.description();
+        if let std::collections::btree_map::Entry::Vacant(slot) =
+            channels_by_description.entry(ddid)
+        {
+            let &[_, count] = flags(row.row).shape() else {
+                return Err(fail(format!(
+                    "FLAG row {} must have correlation and channel axes",
+                    row.row
+                )));
+            };
+            slot.insert(count);
+        }
     }
     let mut affected = IntegrationScan {
         rows: &timed,
@@ -184,20 +195,18 @@ pub(super) fn affected_average_rows<'a>(
         options,
     }
     .affected_rows(timed.len(), fail, |indices| {
-        Ok(AntintFlagBatch::Cells(
-            indices
-                .iter()
-                .map(|&index| Some(ArrayValue::Bool(flags(index).clone())))
-                .collect(),
+        Ok(AntintFlagBatch::Borrowed(
+            indices.iter().map(|&index| flags(index)).collect(),
         ))
     })?;
     affected.sort_unstable();
     Ok(Some(affected))
 }
 
-enum AntintFlagBatch {
+enum AntintFlagBatch<'a> {
     Packed(casa_tables::PackedBoolBits2D),
     Cells(Vec<Option<ArrayValue>>),
+    Borrowed(Vec<&'a ndarray::ArrayD<bool>>),
 }
 
 struct IntegrationScan<'a> {
@@ -209,11 +218,11 @@ struct IntegrationScan<'a> {
 }
 
 impl IntegrationScan<'_> {
-    fn affected_rows(
+    fn affected_rows<'f>(
         &self,
         batch_rows: usize,
         fail: impl Fn(String) -> FlaggingError,
-        mut read_flags: impl FnMut(&[usize]) -> Result<AntintFlagBatch, FlaggingError>,
+        mut read_flags: impl FnMut(&[usize]) -> Result<AntintFlagBatch<'f>, FlaggingError>,
     ) -> Result<Vec<usize>, FlaggingError> {
         let mut affected = Vec::new();
         let mut start = 0;
@@ -222,14 +231,17 @@ impl IntegrationScan<'_> {
         for (batch_index, batch) in self.rows.chunks(batch_rows).enumerate() {
             let indices: Vec<_> = batch
                 .iter()
-                .filter(|row| reference_baseline(row, self.reference).is_some())
+                .filter(|row| reference_baseline(row, self.reference, self.antenna_count).is_some())
                 .map(|row| row.row)
                 .collect();
             let batch_flags = read_flags(&indices)?;
             let mut slot = 0usize;
-            let mut owned_cells = match batch_flags {
-                AntintFlagBatch::Packed(bits) => (Some(bits), Vec::new().into_iter()),
-                AntintFlagBatch::Cells(vec) => (None, vec.into_iter()),
+            let (packed_bits, mut owned_cells, mut borrowed_cells) = match batch_flags {
+                AntintFlagBatch::Packed(bits) => {
+                    (Some(bits), Vec::new().into_iter(), Vec::new().into_iter())
+                }
+                AntintFlagBatch::Cells(vec) => (None, vec.into_iter(), Vec::new().into_iter()),
+                AntintFlagBatch::Borrowed(vec) => (None, Vec::new().into_iter(), vec.into_iter()),
             };
             for (offset, row) in batch.iter().enumerate() {
                 if !self.rows[start].shares_integration(row) {
@@ -238,9 +250,9 @@ impl IntegrationScan<'_> {
                     start = end;
                     flags.clear();
                 }
-                if let Some(other) = reference_baseline(row, self.reference) {
+                if let Some(other) = reference_baseline(row, self.reference, self.antenna_count) {
                     let count = self.channels_by_description[&row.description()];
-                    if let Some(bits) = owned_cells.0.as_ref() {
+                    if let Some(bits) = packed_bits.as_ref() {
                         add_packed_baseline_flags(
                             &mut flags,
                             row.row,
@@ -252,13 +264,16 @@ impl IntegrationScan<'_> {
                         )
                         .map_err(&fail)?;
                         slot += 1;
+                    } else if let Some(matrix) = borrowed_cells.next() {
+                        add_flag_matrix(&mut flags, row.row, other, count, matrix)
+                            .map_err(&fail)?;
                     } else {
                         add_baseline_flags(
                             &mut flags,
                             row.row,
                             other,
                             count,
-                            owned_cells.1.next().flatten(),
+                            owned_cells.next().flatten(),
                         )
                         .map_err(&fail)?;
                     }
@@ -317,13 +332,17 @@ fn reference_antenna(ms: &MeasurementSet, name: &str) -> MsResult<(Option<i32>, 
     Ok((None, count))
 }
 
-fn reference_baseline(row: &ClipTimedRow, reference: i32) -> Option<i32> {
+fn reference_baseline(row: &ClipTimedRow, reference: i32, antenna_count: usize) -> Option<i32> {
     let [first, second] = row.antennas();
-    match (first == reference, second == reference) {
-        (true, false) => Some(second),
-        (false, true) => Some(first),
-        _ => None,
-    }
+    let other = match (first == reference, second == reference) {
+        (true, false) => second,
+        (false, true) => first,
+        _ => return None,
+    };
+    usize::try_from(other)
+        .ok()
+        .filter(|&id| id < antenna_count)
+        .map(|_| other)
 }
 
 fn add_packed_baseline_flags(
@@ -366,6 +385,16 @@ fn add_baseline_flags(
     let Some(ArrayValue::Bool(flags)) = cell else {
         return Err(format!("FLAG row {row} must be a Boolean array"));
     };
+    add_flag_matrix(flags_by_antenna, row, other, channel_count, &flags)
+}
+
+fn add_flag_matrix(
+    flags_by_antenna: &mut BTreeMap<i32, Vec<bool>>,
+    row: usize,
+    other: i32,
+    channel_count: usize,
+    flags: &ndarray::ArrayD<bool>,
+) -> Result<(), String> {
     let [correlation_count, channels] = flags.shape() else {
         return Err(format!(
             "FLAG row {row} must have correlation and channel axes"
@@ -450,5 +479,41 @@ mod tests {
                 .expect("reduce flag batches");
             assert_eq!(affected, [0, 1, 2]);
         }
+    }
+
+    #[test]
+    fn antint_ignores_out_of_range_and_negative_partner_antennas() {
+        // 3 valid antennas (0, 1, 2). Reference is 0. Baseline (0, 1) is present,
+        // (0, 2) is missing, and corrupt baselines (0, -1) and (0, 3) are present.
+        // Without bounds filtering, those invalid partners would falsely satisfy
+        // flags_by_antenna.len() >= antenna_count - 1.
+        let rows = vec![
+            ClipTimedRow::integration_fixture_row(0, 10.0, [0, 1]),
+            ClipTimedRow::integration_fixture_row(1, 10.0, [0, -1]),
+            ClipTimedRow::integration_fixture_row(2, 10.0, [0, 3]),
+            ClipTimedRow::integration_fixture_row(3, 10.0, [1, 2]),
+        ];
+        let scan = IntegrationScan {
+            rows: &rows,
+            reference: 0,
+            antenna_count: 3,
+            channels_by_description: &BTreeMap::from([(0, 2)]),
+            options: &AntennaIntegrationOptions::default(),
+        };
+        let all_flagged = ndarray::arr2(&[[true, true], [true, true]]).into_dyn();
+        let affected = scan
+            .affected_rows(
+                4,
+                |reason| FlaggingError::MutateFlags {
+                    path: "fixture".to_owned(),
+                    reason,
+                },
+                |indices| {
+                    assert_eq!(indices, &[0]);
+                    Ok(AntintFlagBatch::Borrowed(vec![&all_flagged]))
+                },
+            )
+            .expect("scan succeeds");
+        assert!(affected.is_empty());
     }
 }

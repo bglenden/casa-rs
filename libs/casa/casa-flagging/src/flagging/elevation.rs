@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-use std::collections::BTreeMap;
-
 use casa_core::measures::direction::{DirectionRef, MDirection};
 
 use casa_ms::MeasurementSet;
@@ -42,14 +40,19 @@ fn rows_outside_limits(
     let mut ordered = read_clip_times(ms, selected, path, cancellation)?;
     sort_iterator_rows(&mut ordered);
     let mut center: Option<(usize, MDirection)> = None;
-    let mut cached_time = None;
-    let mut elevations = BTreeMap::<usize, f64>::new();
+    let mut cached_time: Option<u64> = None;
+    let mut elevations = vec![None::<f64>; engine.num_antennas()];
     let mut outside = Vec::new();
     for row in ordered {
         check_cancelled(cancellation)?;
         let field = usize::try_from(row.field())
             .map_err(|_| fail(format!("negative FIELD_ID at row {}", row.row)))?;
         let time = row.time();
+        let time_bits = if time == 0.0 {
+            0.0_f64.to_bits()
+        } else {
+            time.to_bits()
+        };
         // The visibility iterator refreshes the phase center on a field
         // change using its first selected timestamp. Every antenna frame
         // still uses the actual TIME of its visibility row.
@@ -60,17 +63,24 @@ fn rows_outside_limits(
             let direction =
                 phase_center(ms, &engine, field, time).map_err(|error| fail(error.to_string()))?;
             center = Some((field, direction));
-            elevations.clear();
+            elevations.fill(None);
         }
-        if cached_time != Some(time) {
-            cached_time = Some(time);
-            elevations.clear();
+        if cached_time != Some(time_bits) {
+            cached_time = Some(time_bits);
+            elevations.fill(None);
         }
         let (_, direction) = center.as_ref().expect("current field has a phase center");
         let mut elevation = |antenna| -> Result<f64, FlaggingError> {
             let antenna = usize::try_from(antenna)
                 .map_err(|_| fail(format!("negative antenna ID at row {}", row.row)))?;
-            if let Some(&value) = elevations.get(&antenna) {
+            let slot = elevations.get_mut(antenna).ok_or_else(|| {
+                fail(format!(
+                    "antenna ID {antenna} exceeds antenna count {} at row {}",
+                    engine.num_antennas(),
+                    row.row
+                ))
+            })?;
+            if let Some(value) = *slot {
                 return Ok(value);
             }
             let frame = engine
@@ -80,7 +90,7 @@ fn rows_outside_limits(
                 .convert_to(DirectionRef::AZEL, &frame)
                 .map_err(|error| fail(error.to_string()))?;
             let degrees = angle.latitude_rad().to_degrees();
-            elevations.insert(antenna, degrees);
+            *slot = Some(degrees);
             Ok(degrees)
         };
         let [first, second] = row.antennas();
@@ -92,4 +102,48 @@ fn rows_outside_limits(
     }
     outside.sort_unstable();
     Ok(outside)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_core::{ScalarValue, Value};
+    use tempfile::TempDir;
+
+    use super::super::tile_scan_tests::build_fixture_ms;
+
+    #[test]
+    fn elevation_caches_by_timestamp_and_rejects_out_of_range_antenna() {
+        let tmp = TempDir::new().unwrap();
+        let ms_path = build_fixture_ms(tmp.path(), "elev_cache.ms", false);
+        let mut ms = MeasurementSet::open(&ms_path).unwrap();
+        let rows: Vec<usize> = (0..ms.row_count()).collect();
+        let path = ms_path.display().to_string();
+
+        // Full horizon [-90, 90] flags nothing; inverted [90, -90] flags everything.
+        assert!(
+            rows_outside_limits(&ms, &rows, [-90.0, 90.0], &path, None)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            rows_outside_limits(&ms, &rows, [90.0, -90.0], &path, None).unwrap(),
+            rows
+        );
+
+        // Out-of-range antenna ID returns a clean MutateFlags error.
+        let mut writer = ms
+            .main_table_mut()
+            .row_accessor_mut()
+            .prepare(&["ANTENNA2"])
+            .unwrap();
+        let slot = writer.column_index("ANTENNA2").unwrap();
+        writer.seek(0).unwrap();
+        writer
+            .set_value_at(slot, Value::Scalar(ScalarValue::Int32(99)))
+            .unwrap();
+        drop(writer);
+        let err = rows_outside_limits(&ms, &[0], [0.0, 90.0], &path, None).unwrap_err();
+        assert!(err.to_string().contains("exceeds antenna count"), "{err}");
+    }
 }

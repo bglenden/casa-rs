@@ -3,13 +3,13 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use casa_core::{ArrayValue, Complex32};
+use casa_core::{ArrayValue, Complex32, Complex64};
 use casa_ms::{MeasurementSet, MsSelection, ResolvedMsSelectionRow};
 use casa_mstransform::{PreparedTransformInputView, TransformInputColumns, TransformInputView};
 use casa_tables::{RequiredScalarColumnValues, Table, TableError};
 use ndarray::{Array2, ArrayD, Ix2, ShapeBuilder};
 
-use super::fit::ComplexPolynomial;
+use super::fit::{ComplexPolynomial, MAX_CONTINUUM_ORDER};
 use crate::session::resolve_casa_calibration_selection;
 
 /// The input transformation of the historical named-output `ms.contsub`.
@@ -49,6 +49,12 @@ impl TransformInputView for LegacyContinuumTransform {
         rows: &[ResolvedMsSelectionRow],
         _: &BTreeMap<i32, &[usize]>,
     ) -> Result<Box<dyn PreparedTransformInputView + 'a>, TableError> {
+        if self.order > MAX_CONTINUUM_ORDER {
+            return Err(error(format!(
+                "fitorder {} exceeds maximum supported polynomial degree {MAX_CONTINUUM_ORDER}",
+                self.order
+            )));
+        }
         let selected = resolve_casa_calibration_selection(input, &self.union)
             .map_err(error)?
             .selected_rows;
@@ -109,12 +115,31 @@ struct FitGrid(BTreeMap<i32, Window>);
 #[derive(Clone, Copy)]
 struct FrequencyDomain {
     midpoint: f64,
-    scale: f64,
+    half_span: f64,
 }
 
 impl FrequencyDomain {
+    fn from_bounds(low: f64, high: f64) -> Result<Self, TableError> {
+        if !low.is_finite() || !high.is_finite() || low > high {
+            return Err(error("The continuum fitter must first be initialized."));
+        }
+        let midpoint = 0.5 * low + 0.5 * high;
+        let half_span = 0.5 * high - 0.5 * low;
+        if !midpoint.is_finite() || !half_span.is_finite() {
+            return Err(error("CHAN_FREQ range overflows finite frequency domain"));
+        }
+        Ok(Self {
+            midpoint,
+            half_span,
+        })
+    }
+
     fn coordinate(self, frequency: f64) -> f64 {
-        (frequency - self.midpoint) * self.scale
+        if self.half_span == 0.0 {
+            0.0
+        } else {
+            (frequency - self.midpoint) / self.half_span
+        }
     }
 }
 
@@ -137,19 +162,33 @@ impl FitGrid {
             if let std::collections::btree_map::Entry::Vacant(entry) =
                 grid.entry(row.spectral_window_id)
             {
+                let spw_idx = usize::try_from(row.spectral_window_id).map_err(error)?;
+                let frequencies = windows.chan_freq(spw_idx).map_err(error)?;
+                if frequencies.iter().any(|frequency| !frequency.is_finite()) {
+                    return Err(error("CHAN_FREQ must contain finite frequencies"));
+                }
                 entry.insert(Window {
-                    frequencies: windows
-                        .chan_freq(row.spectral_window_id as usize)
-                        .map_err(error)?,
+                    frequencies,
                     channels: Vec::new(),
                 });
             }
         }
         for selection in fit.channel_list() {
-            if let Some(window) = grid.get_mut(&(selection.spw_id as i32))
+            let Ok(spw_id) = i32::try_from(selection.spw_id) else {
+                continue;
+            };
+            if let Some(window) = grid.get_mut(&spw_id)
                 && let Some(channels) = selection.channels()
             {
-                window.channels.extend(channels);
+                for channel in channels {
+                    if channel >= window.frequencies.len() {
+                        return Err(error(format!(
+                            "channel {channel} exceeds spectral window {spw_id} ({} channels)",
+                            window.frequencies.len()
+                        )));
+                    }
+                    window.channels.push(channel);
+                }
             }
         }
         let mut bounds = [f64::INFINITY, f64::NEG_INFINITY];
@@ -164,21 +203,8 @@ impl FitGrid {
                 bounds[1] = bounds[1].max(frequency);
             }
         }
-        if !bounds[0].is_finite() {
-            return Err(error("The continuum fitter must first be initialized."));
-        }
-        let scale = if bounds[0] == bounds[1] {
-            0.0
-        } else {
-            2.0 / (bounds[1] - bounds[0])
-        };
-        Ok((
-            Self(grid),
-            FrequencyDomain {
-                scale,
-                midpoint: 0.5 * (bounds[0] + bounds[1]),
-            },
-        ))
+        let domain = FrequencyDomain::from_bounds(bounds[0], bounds[1])?;
+        Ok((Self(grid), domain))
     }
 }
 
@@ -207,45 +233,52 @@ fn grouped_rows(
     let scans = ints("SCAN_NUMBER")?;
     let states = ints("STATE_ID")?;
     let observations = ints("OBSERVATION_ID")?;
+    let combine = combine.to_ascii_lowercase();
     let includes = ["scan", "state", "spw", "obs"].map(|axis| !combine.contains(axis));
+    let keys: Vec<_> = (0..rows.len())
+        .map(|position| {
+            let row = &rows[position];
+            let scan = scans[position];
+            let state = states[position];
+            let observation = observations[position];
+            let ddid = row.data_desc_id;
+            let watch = |axis: usize, id| if includes[axis] { id } else { 0 };
+            let after = |axis: usize, id| if includes[axis] { 0 } else { id };
+            (
+                [
+                    arrays[position],
+                    watch(0, scan),
+                    watch(1, state),
+                    row.field_id,
+                    watch(2, ddid),
+                ],
+                row.time_mjd_seconds,
+                [
+                    watch(3, observation),
+                    after(0, scan),
+                    after(1, state),
+                    after(2, ddid),
+                    after(3, observation),
+                ],
+                row.row_index,
+            )
+        })
+        .collect();
     let mut order = (0..rows.len()).collect::<Vec<_>>();
-    let key = |position: usize| {
-        let row = &rows[position];
-        let scan = scans[position];
-        let state = states[position];
-        let observation = observations[position];
-        let ddid = row.data_desc_id;
-        let watch = |axis: usize, id| if includes[axis] { id } else { 0 };
-        let after = |axis: usize, id| if includes[axis] { 0 } else { id };
-        (
-            [
-                arrays[position],
-                watch(0, scan),
-                watch(1, state),
-                row.field_id,
-                watch(2, ddid),
-            ],
-            row.time_mjd_seconds,
-            [
-                watch(3, observation),
-                after(0, scan),
-                after(1, state),
-                after(2, ddid),
-                after(3, observation),
-            ],
-            row.row_index,
-        )
-    };
     order.sort_unstable_by(|&a, &b| {
-        let a = key(a);
-        let b = key(b);
+        let a = &keys[a];
+        let b = &keys[b];
         a.0.cmp(&b.0)
             .then_with(|| a.1.total_cmp(&b.1))
             .then_with(|| a.2.cmp(&b.2))
             .then_with(|| a.3.cmp(&b.3))
     });
+    // Keep non-combined axes (array, field, and uncombined scan/state/spw)
+    // separated even when adjacent groups share a boundary timestamp.
     Ok(order
-        .chunk_by(|&a, &b| rows[a].time_mjd_seconds == rows[b].time_mjd_seconds)
+        .chunk_by(|&a, &b| {
+            keys[a].0 == keys[b].0 && rows[a].time_mjd_seconds == rows[b].time_mjd_seconds
+        })
         .map(<[usize]>::to_vec)
         .collect())
 }
@@ -325,6 +358,7 @@ fn accumulate_row(
     let data = data.into_dimensionality::<Ix2>().map_err(error)?;
     let flags = flags.into_dimensionality::<Ix2>().map_err(error)?;
     if data.shape() != flags.shape()
+        || weight.ndim() != 1
         || data.nrows() != weight.len()
         || data.ncols() != window.frequencies.len()
         || weight.is_empty()
@@ -346,16 +380,22 @@ fn accumulate_row(
         if flags.iter().all(|&flag| !flag) {
             good = true;
             average.unflagged[channel] = true;
-            for (hand, (value, weight)) in
+            for (hand, (&value, &weight)) in
                 data.column(channel).iter().zip(weight.iter()).enumerate()
             {
-                average.sum[[hand, channel]] += *value * *weight;
+                if weight.is_finite() && weight > 0.0 && value.is_finite() {
+                    let w = f64::from(weight);
+                    average.sum[[hand, channel]] +=
+                        Complex64::new(f64::from(value.re), f64::from(value.im)) * w;
+                }
             }
         }
     }
     if good {
         for (sum, &weight) in average.weights.iter_mut().zip(weight.iter()) {
-            *sum += weight;
+            if weight.is_finite() && weight > 0.0 {
+                *sum += f64::from(weight);
+            }
         }
     }
     Ok(())
@@ -365,8 +405,8 @@ fn accumulate_row(
 // not per channel. Any unflagged channel contributes the row's weight to
 // that baseline before the continuum channel mask is applied.
 struct WindowAverage {
-    sum: Array2<Complex32>,
-    weights: Vec<f32>,
+    sum: Array2<Complex64>,
+    weights: Vec<f64>,
     unflagged: Vec<bool>,
 }
 
@@ -386,8 +426,8 @@ impl WindowAverage {
         window: &Window,
         domain: FrequencyDomain,
     ) -> Result<(), TableError> {
-        let row_weight = (self.weights[0] + self.weights[self.weights.len() - 1]) * 0.5;
-        if row_weight <= 0.0 {
+        let row_weight = 0.5 * self.weights[0] + 0.5 * self.weights[self.weights.len() - 1];
+        if !row_weight.is_finite() || row_weight <= 0.0 || self.sum.ncols() == 0 {
             return Ok(());
         }
         let samples = group
@@ -399,18 +439,27 @@ impl WindowAverage {
             ));
         }
         for &channel in &window.channels {
-            if !self.unflagged[channel] {
+            if channel >= self.unflagged.len()
+                || channel >= window.frequencies.len()
+                || !self.unflagged[channel]
+            {
                 continue;
             }
             let frequency = domain.coordinate(window.frequencies[channel]);
             for (hand, &weight) in self.weights.iter().enumerate() {
-                let observed = if weight > 0.0 {
-                    self.sum[[hand, channel]] / weight
+                let observed = if weight.is_finite() && weight > 0.0 {
+                    let mean = self.sum[[hand, channel]] / weight;
+                    let value = Complex32::new(mean.re as f32, mean.im as f32);
+                    if value.is_finite() {
+                        value
+                    } else {
+                        Complex32::ZERO
+                    }
                 } else {
                     Complex32::ZERO
                 };
                 let weight = if (1e-20..=1e20).contains(&weight) {
-                    f64::from(weight)
+                    weight
                 } else {
                     1.0
                 };
@@ -462,7 +511,7 @@ impl PreparedTransformInputView for Residuals {
                     return Err(error("continuum fitting requires float32 WEIGHT"));
                 };
                 weight.mapv_inplace(|weight| {
-                    if weight > 0.0 {
+                    if weight.is_finite() && weight > 0.0 {
                         f64::from(weight).sqrt().recip() as f32
                     } else {
                         f32::MAX
@@ -515,6 +564,9 @@ impl Residuals {
             return Err(error("continuum fit and output visibility axes disagree"));
         }
         for (hand, fit) in coefficients.iter().enumerate() {
+            if !fit.is_defined() {
+                continue;
+            }
             for (channel, &frequency) in frequencies.iter().enumerate() {
                 data[[hand, channel]] -= fit.at(self.domain.coordinate(frequency));
             }
@@ -535,4 +587,131 @@ fn array_cells(
 
 fn error(error: impl std::fmt::Display) -> TableError {
     TableError::Storage(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use ndarray::{arr1, array};
+
+    use crate::solve::observation_gain::tests::trial_ms;
+
+    use super::*;
+
+    #[test]
+    fn grouped_rows_separates_uncombined_spws_at_shared_boundary_timestamp() {
+        let root = trial_ms();
+        let ms = MeasurementSet::open(root.path().join("ms_trial.ms")).unwrap();
+        let mut rows = resolve_casa_calibration_selection(&ms, &MsSelection::default())
+            .unwrap()
+            .selected_rows;
+        assert!(rows.len() >= 2);
+        rows.truncate(2);
+        rows[0].data_desc_id = 0;
+        rows[1].data_desc_id = 1;
+        rows[0].time_mjd_seconds = 5.0e9;
+        rows[1].time_mjd_seconds = 5.0e9;
+
+        // Without combine="spw", distinct DDIDs sharing a timestamp stay separate.
+        let uncombined = grouped_rows(ms.main_table(), &rows, "").unwrap();
+        assert_eq!(uncombined.len(), 2);
+
+        // With combine="spw" (case-insensitive), matching timestamps merge.
+        let combined = grouped_rows(ms.main_table(), &rows, "SPW").unwrap();
+        assert_eq!(combined.len(), 1);
+        assert_eq!(combined[0].len(), 2);
+    }
+
+    #[test]
+    fn frequency_domain_rejects_non_finite_and_handles_extreme_bounds() {
+        assert!(FrequencyDomain::from_bounds(f64::NAN, 1.0).is_err());
+        assert!(FrequencyDomain::from_bounds(f64::INFINITY, f64::NEG_INFINITY).is_err());
+        assert!(FrequencyDomain::from_bounds(2.0, 1.0).is_err());
+
+        // Single-channel window maps to 0.0 without dividing by zero.
+        let single = FrequencyDomain::from_bounds(1.4e9, 1.4e9).unwrap();
+        assert_eq!(single.coordinate(1.4e9), 0.0);
+
+        // Large bounds near f64::MAX do not overflow midpoint.
+        let large = FrequencyDomain::from_bounds(1.0e308, 1.5e308).unwrap();
+        assert!((large.coordinate(1.0e308) - (-1.0)).abs() < 1e-12);
+        assert!((large.coordinate(1.5e308) - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn window_average_guards_nan_weights_zero_weight_nan_data_and_f32_overflow() {
+        let window = Window {
+            frequencies: vec![1.0e9, 1.01e9],
+            channels: vec![0, 1],
+        };
+        let domain = FrequencyDomain::from_bounds(1.0e9, 1.01e9).unwrap();
+        let mut groups = BTreeMap::new();
+        let key = ((0, 1), 0, 0);
+
+        let big_data = ArrayValue::Complex32(
+            array![
+                [Complex32::new(1.0e20, 0.0), Complex32::new(1.0e20, 0.0)],
+                [Complex32::new(2.0e20, 0.0), Complex32::new(2.0e20, 0.0)]
+            ]
+            .into_dyn(),
+        );
+        let unflagged = ArrayValue::Bool(array![[false, false], [false, false]].into_dyn());
+        let big_wt = ArrayValue::Float32(arr1(&[1.0e20_f32, 1.0e20_f32]).into_dyn());
+        accumulate_row(
+            &mut groups,
+            key,
+            &window,
+            (Some(big_data), Some(unflagged.clone()), Some(big_wt)),
+        )
+        .unwrap();
+
+        let nan_data = ArrayValue::Complex32(
+            array![
+                [Complex32::new(f32::NAN, 0.0), Complex32::new(f32::NAN, 0.0)],
+                [Complex32::new(f32::NAN, 0.0), Complex32::new(f32::NAN, 0.0)]
+            ]
+            .into_dyn(),
+        );
+        let zero_wt = ArrayValue::Float32(arr1(&[0.0_f32, f32::NAN]).into_dyn());
+        accumulate_row(
+            &mut groups,
+            key,
+            &window,
+            (Some(nan_data), Some(unflagged), Some(zero_wt)),
+        )
+        .unwrap();
+
+        let mut samples = Samples::new();
+        groups
+            .remove(&key)
+            .unwrap()
+            .add_to_fit(&mut samples, (0, 1), &window, domain)
+            .unwrap();
+        let hand0 = &samples[&(0, 1)][0];
+        assert_eq!(hand0.len(), 2);
+        assert!((hand0[0].1.re - 1.0e20).abs() / 1.0e20 < 1e-6);
+
+        // NaN row_weight in WindowAverage must not slip through add_to_fit.
+        let mut nan_avg = WindowAverage::new((2, 2));
+        nan_avg.weights = vec![f64::NAN, 1.0];
+        nan_avg.unflagged = vec![true, true];
+        let mut out = Samples::new();
+        nan_avg
+            .add_to_fit(&mut out, (0, 2), &window, domain)
+            .unwrap();
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn legacy_continuum_transform_rejects_excessive_order() {
+        let root = trial_ms();
+        let ms = MeasurementSet::open(root.path().join("ms_trial.ms")).unwrap();
+        let transform = LegacyContinuumTransform {
+            column: "DATA",
+            order: MAX_CONTINUUM_ORDER + 1,
+            fit_spw: "*".into(),
+            union: MsSelection::default(),
+            combine: String::new(),
+        };
+        assert!(transform.prepare(&ms, &[], &BTreeMap::new()).is_err());
+    }
 }

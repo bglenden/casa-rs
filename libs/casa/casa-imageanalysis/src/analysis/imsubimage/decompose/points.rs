@@ -32,7 +32,10 @@ impl Pixels {
         let mut samples = Vec::new();
         visit_selection(reader, plan, |position, data, valid| {
             for (index, &value) in data.indexed_iter() {
-                if value >= threshold && valid.as_ref().is_none_or(|valid| valid[&index]) {
+                if value.is_finite()
+                    && value >= threshold
+                    && valid.as_ref().is_none_or(|valid| valid[&index])
+                {
                     let index = plan
                         .kept_axes
                         .iter()
@@ -97,6 +100,9 @@ impl Pixels {
     }
 
     pub(super) fn bounds(&self, region: &[usize]) -> (Vec<usize>, Vec<usize>) {
+        if region.is_empty() {
+            return (vec![0; self.rank()], vec![0; self.rank()]);
+        }
         let mut start = self.shape.clone();
         let mut stop = vec![0; self.rank()];
         for &point in region {
@@ -111,6 +117,11 @@ impl Pixels {
 }
 
 pub(super) fn pixel_strides(shape: &[usize]) -> Result<Vec<usize>, ImageError> {
+    if shape.contains(&0) {
+        return Err(ImageError::InvalidMetadata(
+            "Decomposition shape cannot contain a zero-length axis".into(),
+        ));
+    }
     let Some(total) = shape
         .iter()
         .try_fold(1usize, |n, &d| n.checked_mul(d))

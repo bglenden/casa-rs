@@ -68,6 +68,10 @@
 //!   outside the project that it names, and fails on a link to a table it replaces
 //!   (`shutil.rmtree` refuses links). casa-rs replaces the link itself
 //!   (`make_way`) and counts a dangling link as an existing file.
+//! - **RA=0h pointing overlap wrap.** CASA's `nearzero` check repeats
+//!   `abs(mra - 360) < 10` instead of checking `ra`, falsely rejecting valid
+//!   pointings near RA=24h when the model sits past RA=10°. casa-rs computes
+//!   the shortest signed RA separation via `wrap_angle`.
 //!
 //! A predicted model under the primary beam holds one grid per field
 //! (the session's [`Simulator::predict`]), so a mosaic of many pointings
@@ -249,6 +253,12 @@ pub(crate) fn simobserve_with_stem<'a, 'b>(
     if let Some(reason) = request.parameters.output_format_refusal() {
         return Err(SimobserveError::raised(reason));
     }
+    if !request.parameters.leakage.is_finite() {
+        return Err(SimobserveError::raised(format!(
+            "leakage must be finite, not {}",
+            request.parameters.leakage
+        )));
+    }
     let graphics_requested = matches!(
         request.parameters.graphics.as_str(),
         "file" | "screen" | "both"
@@ -292,7 +302,7 @@ pub(crate) fn simobserve_with_stem<'a, 'b>(
             String::new()
         };
         let specrefval_ghz = simutil::qa::value_in(&sky.model.specrefval, "GHz")?;
-        let refdate_mjd = simutil::qa::value_in(&simutil::qa::read(&run.parameters.refdate)?, "d")?;
+        let refdate_mjd = run.observed_reference_mjd.unwrap_or(0.0);
         let config = &array.config;
         let antenna_positions: Vec<[f64; 3]> = config
             .x
@@ -365,6 +375,8 @@ struct Run<'a> {
     fresh_dish_source: Option<std::fs::File>,
     /// The session's declared CASA OBSERVATION extent in UTC MJD seconds.
     observed_time_range_s: Option<[f64; 2]>,
+    /// The scheduled reference date at 00:00 UTC, MJD days.
+    observed_reference_mjd: Option<f64>,
     /// The files written.
     products: Vec<PathBuf>,
     /// The outcome's warnings.
@@ -429,6 +441,7 @@ impl<'a> Run<'a> {
             antennalist,
             fresh_dish_source: None,
             observed_time_range_s: None,
+            observed_reference_mjd: None,
             products: Vec::new(),
             warnings: Vec::new(),
         };
@@ -544,6 +557,14 @@ impl<'a> Run<'a> {
 /// `os.path.exists` of a path given as a string; `''` does not exist.
 fn exists(path: &str) -> bool {
     !path.is_empty() && Path::new(path).exists()
+}
+
+/// Whether `a` and `b` resolve to the same existing file-system entry.
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
 }
 
 /// Whether the project has an entry at `path`, a symbolic link counted as

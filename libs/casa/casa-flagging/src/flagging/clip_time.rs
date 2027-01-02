@@ -15,7 +15,7 @@ use casa_core::{
 use casa_tables::{RequiredScalarColumnDestination, RequiredScalarColumnValuesMut, Table};
 use ndarray::{Array2, ArrayD, Ix2, Zip};
 
-use super::clip::{ClipOptions, apply_clip_array};
+use super::clip::ClipOptions;
 use super::clip_average::{ChannelBins, ChannelReduction};
 use super::clip_columns::{ClipColumns, subtract_model};
 use super::correlation::CorrelationSelection;
@@ -142,6 +142,10 @@ pub(super) fn read_clip_times(
     let calibration = super::is_calibration_table(ms);
     let mut time_vals = Vec::new();
     let mut col_vals: [Vec<i32>; GROUP_COLUMNS.len()] = Default::default();
+    let has_observation = !calibration
+        || table
+            .schema()
+            .is_some_and(|schema| schema.contains_column("OBSERVATION_ID"));
     let mut use_typed = true;
     for rows in selected.chunks(plan.rows_per_block.max(1)) {
         check_cancelled(cancellation)?;
@@ -153,10 +157,12 @@ pub(super) fn read_clip_times(
                     RequiredScalarColumnValuesMut::Float64(&mut time_vals),
                 ));
                 let [obs, arr, scan, field, ddid, ant1, ant2] = &mut col_vals;
-                dests.push(RequiredScalarColumnDestination::new(
-                    "OBSERVATION_ID",
-                    RequiredScalarColumnValuesMut::Int32(obs),
-                ));
+                if has_observation {
+                    dests.push(RequiredScalarColumnDestination::new(
+                        "OBSERVATION_ID",
+                        RequiredScalarColumnValuesMut::Int32(obs),
+                    ));
+                }
                 if !calibration {
                     dests.push(RequiredScalarColumnDestination::new(
                         "ARRAY_ID",
@@ -190,6 +196,10 @@ pub(super) fn read_clip_times(
                 table.required_scalar_columns_for_rows_into(rows, &mut dests)
             };
             if filled.is_ok() {
+                if !has_observation {
+                    col_vals[0].clear();
+                    col_vals[0].resize(rows.len(), 0);
+                }
                 if calibration {
                     col_vals[1].clear();
                     col_vals[1].resize(rows.len(), -1);
@@ -239,6 +249,9 @@ pub(super) fn read_clip_times(
         }
         for (slot, name) in GROUP_COLUMNS.into_iter().enumerate() {
             check_cancelled(cancellation)?;
+            if !has_observation && name == "OBSERVATION_ID" {
+                continue;
+            }
             if calibration && name == "ARRAY_ID" {
                 for row in &mut timed[begin..] {
                     row.group[slot] = -1;
@@ -366,6 +379,7 @@ pub(super) fn mark_time_chunks(rows: &mut [ClipTimedRow], interval: f64) {
             compare_group(row, first).is_eq()
                 && (row.seconds == first.seconds
                     || (interval >= 2.0 * f64::MIN_POSITIVE
+                        && initial_interval.is_finite()
                         && ((row.seconds - offset) / interval).floor() == initial_interval))
         });
         for row in &mut rows[chunk..chunk + count] {
@@ -461,6 +475,8 @@ impl TimeClip<'_> {
         };
         let mut matched = Vec::new();
         let mut selected_count = 0;
+        let track_unflag_rows = !self.flag_value && self.averaging.filter.is_some();
+        let mut unflag_rows = Vec::new();
         for members in self.averaging.groups(&timed) {
             let (average, before, last_unflagged) = collect_time_bin(
                 ms,
@@ -473,6 +489,9 @@ impl TimeClip<'_> {
             )?;
             if !self.averaging.holds(members, last_unflagged) {
                 continue;
+            }
+            if track_unflag_rows {
+                unflag_rows.extend(members.iter().map(|entry| entry.row));
             }
             selected_count += members.len();
             counts.flagged_samples += before.flagged_samples;
@@ -524,9 +543,15 @@ impl TimeClip<'_> {
             changes.changed_samples += changed;
         }
         if !self.flag_value {
+            let clear_rows = if track_unflag_rows {
+                unflag_rows.sort_unstable();
+                unflag_rows.as_slice()
+            } else {
+                selected
+            };
             super::clear_flag_row_for_unflag(
                 ms,
-                selected,
+                clear_rows,
                 self.path,
                 &mut changes,
                 self.cancellation,
@@ -551,16 +576,12 @@ impl TimeClip<'_> {
             .bins
             .as_ref()
             .map_or((averaged.flags, channels), |bins| (bins.flags(), None));
-        let eval_flags: Cow<'_, ArrayD<bool>> = if self.flag_value {
-            Cow::Borrowed(flags)
-        } else {
-            Cow::Owned(ArrayD::from_elem(flags.shape(), false))
-        };
-        apply_clip_array(
+        super::clip::apply_clip_array_with_mode(
             &averaged.data,
-            eval_flags.as_ref(),
+            flags,
             channels,
             options,
+            self.flag_value,
             self.path,
             row,
             matched,
@@ -771,6 +792,7 @@ pub(super) struct ClipTimeAccumulator {
     pub(super) data: ArrayValue,
     pub(super) model: Option<ArrayValue>,
     pub(super) mass: ArrayD<f32>,
+    contributions: ArrayD<Option<(f32, bool)>>,
     fourier_roundoff: Option<ArrayD<f32>>,
     started: bool,
 }
@@ -782,6 +804,7 @@ impl ClipTimeAccumulator {
             data: zero_samples(data),
             model: model.map(zero_samples),
             mass: ArrayD::zeros(flags.raw_dim()),
+            contributions: ArrayD::from_elem(flags.raw_dim(), None),
             fourier_roundoff: None,
             started: false,
         }
@@ -815,6 +838,11 @@ impl ClipTimeAccumulator {
             .view_mut()
             .into_dimensionality::<Ix2>()
             .expect("the time bin has the FLAG matrix shape");
+        let mut contributions = self
+            .contributions
+            .view_mut()
+            .into_dimensionality::<Ix2>()
+            .expect("the time bin has the FLAG matrix shape");
         let weights = weights.and_then(|spectrum| {
             ChannelReduction::Weighted {
                 spectrum,
@@ -823,11 +851,12 @@ impl ClipTimeAccumulator {
             .weights()
         });
         let first_row = !std::mem::replace(&mut self.started, true);
-        let contributions = Array2::from_shape_fn(flags.dim(), |index| {
+        for (index, slot) in contributions.indexed_iter_mut() {
             let flagged = flags[index];
             let averaged = &mut accumulated_flags[index];
             if flagged && !*averaged {
-                return None;
+                *slot = None;
+                continue;
             }
             let factor = weights
                 .as_ref()
@@ -839,9 +868,8 @@ impl ClipTimeAccumulator {
                 *normalization = 0.0;
             }
             *normalization += factor;
-            Some((factor, reset))
-        })
-        .into_dyn();
+            *slot = Some((factor, reset));
+        }
         if roundoff.is_some() && self.fourier_roundoff.is_none() {
             self.fourier_roundoff = Some(Array2::zeros(flags.raw_dim()).into_dyn());
         }
@@ -850,7 +878,7 @@ impl ClipTimeAccumulator {
                 Some(source) => {
                     Zip::from(accumulated)
                         .and(source)
-                        .and(&contributions)
+                        .and(&self.contributions)
                         .for_each(|acc, &value, &contribution| {
                             if let Some((weight, reset)) = contribution {
                                 let bound = if weight > 0.0 { value } else { 0.0 };
@@ -863,22 +891,22 @@ impl ClipTimeAccumulator {
                         });
                 }
                 None => {
-                    Zip::from(accumulated)
-                        .and(&contributions)
-                        .for_each(|acc, &contribution| {
+                    Zip::from(accumulated).and(&self.contributions).for_each(
+                        |acc, &contribution| {
                             if let Some((_, true)) = contribution {
                                 *acc = 0.0;
                             }
-                        });
+                        },
+                    );
                 }
             }
         }
-        add_samples(&mut self.data, data, &contributions)
+        add_samples(&mut self.data, data, &self.contributions)
             && self
                 .model
                 .as_mut()
                 .zip(model)
-                .is_none_or(|(sum, model)| add_samples(sum, model, &contributions))
+                .is_none_or(|(sum, model)| add_samples(sum, model, &self.contributions))
     }
 
     pub(super) fn normalize(&mut self, sum_weights: bool) {
@@ -1096,5 +1124,221 @@ mod tests {
             panic!("expected Complex32 output");
         };
         assert_eq!(values.as_slice(), Some(&[Complex32::new(1.0, 0.0)][..]));
+    }
+
+    #[test]
+    fn mark_time_chunks_does_not_collapse_distinct_timestamps_on_tiny_interval() {
+        let mut rows = vec![
+            ClipTimedRow::integration_fixture_row(0, 1.0e12, [0, 1]),
+            ClipTimedRow::integration_fixture_row(1, 1.0e12 + 10.0, [0, 1]),
+        ];
+        mark_time_chunks(&mut rows, 1.0e-307);
+        assert_ne!(rows[0].chunk, rows[1].chunk);
+    }
+
+    #[test]
+    fn time_clip_unflag_with_timerange_preserves_flag_row_outside_timerange() {
+        use casa_core::{Complex32, ScalarValue, Value};
+        use casa_ms::selection::{TimeDefaults, TimeSelectorDefaults, resolve_time_selector};
+        use tempfile::TempDir;
+
+        let tmp = TempDir::new().unwrap();
+        let ms_path = super::super::tile_scan_tests::build_fixture_ms(tmp.path(), "tr.ms", false);
+        let mut ms = MeasurementSet::open(&ms_path).unwrap();
+        let n_rows = ms.row_count();
+        let times: Vec<f64> = ms
+            .main_table()
+            .column_accessor("TIME")
+            .unwrap()
+            .scalar_cells_owned_for_rows(&(0..n_rows).collect::<Vec<_>>())
+            .unwrap()
+            .into_iter()
+            .map(|v| match v.unwrap() {
+                ScalarValue::Float64(t) => t,
+                other => panic!("unexpected TIME {other:?}"),
+            })
+            .collect();
+        let mut unique_times = times.clone();
+        unique_times.sort_by(f64::total_cmp);
+        unique_times.dedup();
+        assert!(unique_times.len() >= 4);
+        let t0 = unique_times[0];
+        let t1 = unique_times[1];
+
+        // Flag every sample and every FLAG_ROW, and set uniform DATA = 2.0 so
+        // clipminmax=[1.5, 2.5], clipoutside=false matches every selected bin.
+        let shapes: Vec<_> = (0..n_rows)
+            .map(|row| {
+                match ms
+                    .main_table()
+                    .column_accessor("FLAG")
+                    .unwrap()
+                    .array_cell(row)
+                    .unwrap()
+                {
+                    ArrayValue::Bool(a) => a.raw_dim(),
+                    other => panic!("unexpected FLAG {other:?}"),
+                }
+            })
+            .collect();
+        let mut writer = ms
+            .main_table_mut()
+            .row_accessor_mut()
+            .prepare(&["DATA", "SIGMA", "FLAG", "FLAG_ROW"])
+            .unwrap();
+        let data_slot = writer.column_index("DATA").unwrap();
+        let sigma_slot = writer.column_index("SIGMA").unwrap();
+        let flag_slot = writer.column_index("FLAG").unwrap();
+        let fr_slot = writer.column_index("FLAG_ROW").unwrap();
+        for (row, shape) in shapes.into_iter().enumerate() {
+            let n_corr = shape[0];
+            writer.seek(row).unwrap();
+            writer
+                .set_value_at(
+                    data_slot,
+                    Value::Array(ArrayValue::Complex32(ArrayD::from_elem(
+                        shape.clone(),
+                        Complex32::new(2.0, 0.0),
+                    ))),
+                )
+                .unwrap();
+            writer
+                .set_value_at(
+                    sigma_slot,
+                    Value::Array(ArrayValue::Float32(ArrayD::from_elem(
+                        ndarray::IxDyn(&[n_corr]),
+                        1.0_f32,
+                    ))),
+                )
+                .unwrap();
+            writer
+                .set_value_at(
+                    flag_slot,
+                    Value::Array(ArrayValue::Bool(ArrayD::from_elem(shape, true))),
+                )
+                .unwrap();
+            writer
+                .set_value_at(fr_slot, Value::Scalar(ScalarValue::Bool(true)))
+                .unwrap();
+        }
+        drop(writer);
+        ms.save().unwrap();
+
+        let mut ms = MeasurementSet::open(&ms_path).unwrap();
+        let selected: Vec<usize> = (0..ms.row_count()).collect();
+        let ddid_to_spw = super::super::data_description_spw_map(&ms).unwrap();
+        let mut columns = ClipColumns::bind(ms.main_table(), FlagDataColumn::Data, true, None)
+            .unwrap()
+            .unwrap();
+        let path = ms_path.display().to_string();
+        let bytes = columns.bytes_per_sample(ms.main_table(), &path).unwrap();
+        let plan = super::super::flag_read_plan(&ms, selected.len(), bytes, true).unwrap();
+        // Timerange covers only the first time bin [t0, t1].
+        let defaults = TimeDefaults {
+            time_mjd_s: t0,
+            exposure_s: 0.0,
+        };
+        let dt_sec = (t1 - t0) + 1.0;
+        let start_str = casa_core::quanta::format::format_time(
+            (t0 - 1.0) / 86_400.0,
+            casa_core::quanta::format::YMD,
+            9,
+        );
+        let end_str = casa_core::quanta::format::format_time(
+            (t1 + 1.0) / 86_400.0,
+            casa_core::quanta::format::YMD,
+            9,
+        );
+        let filter = resolve_time_selector(
+            &format!("{start_str}~{end_str}"),
+            TimeSelectorDefaults {
+                first_term: defaults,
+                later_terms: defaults,
+            },
+        )
+        .unwrap();
+        let changes = TimeClip {
+            averaging: TimeAveraging {
+                seconds: dt_sec,
+                filter: Some(&filter),
+            },
+            chunk_seconds: None,
+            column: FlagDataColumn::Data,
+            widths: None,
+            channels: None,
+            correlations: None,
+            options: ClipOptions {
+                zeros: false,
+                signed_zeros: false,
+                bounds: Some([1.5, 2.5]),
+                outside: false,
+                projections: None,
+                metric: Some(super::super::ClipMetric::Amplitude),
+            },
+            flag_value: false,
+            path: &path,
+            cancellation: None,
+        }
+        .apply(&mut ms, &selected, &mut columns, &ddid_to_spw, plan)
+        .expect("time clip unflag");
+        ms.save().unwrap();
+        assert!(changes.changed_samples > 0);
+        let (_, flag_rows) = super::super::tile_scan_tests::read_all_flags(&ms_path);
+        for (row, (&t, &flag_row)) in times.iter().zip(&flag_rows).enumerate() {
+            if t <= t1 {
+                assert!(!flag_row, "in-range row {row} should clear FLAG_ROW");
+            } else {
+                assert!(flag_row, "out-of-range row {row} must preserve FLAG_ROW");
+            }
+        }
+    }
+
+    #[test]
+    fn read_clip_times_defaults_missing_observation_id_on_calibration_table() {
+        use casa_core::{PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
+        use casa_tables::{ColumnSchema, TableInfo, TableOptions, TableSchema};
+        use tempfile::TempDir;
+
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("legacy.gcal");
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("TIME", PrimitiveType::Float64),
+            ColumnSchema::scalar("SCAN_NUMBER", PrimitiveType::Int32),
+            ColumnSchema::scalar("FIELD_ID", PrimitiveType::Int32),
+            ColumnSchema::scalar("SPECTRAL_WINDOW_ID", PrimitiveType::Int32),
+            ColumnSchema::scalar("ANTENNA1", PrimitiveType::Int32),
+            ColumnSchema::scalar("ANTENNA2", PrimitiveType::Int32),
+            ColumnSchema::array_variable("CPARAM", PrimitiveType::Complex32, Some(2)),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        table.set_info(TableInfo {
+            table_type: "Calibration".to_string(),
+            ..TableInfo::default()
+        });
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new(
+                    "TIME",
+                    Value::Scalar(ScalarValue::Float64(59_000.0 * 86_400.0)),
+                ),
+                RecordField::new("SCAN_NUMBER", Value::Scalar(ScalarValue::Int32(3))),
+                RecordField::new("FIELD_ID", Value::Scalar(ScalarValue::Int32(1))),
+                RecordField::new("SPECTRAL_WINDOW_ID", Value::Scalar(ScalarValue::Int32(2))),
+                RecordField::new("ANTENNA1", Value::Scalar(ScalarValue::Int32(0))),
+                RecordField::new("ANTENNA2", Value::Scalar(ScalarValue::Int32(-1))),
+                RecordField::new(
+                    "CPARAM",
+                    Value::Array(ArrayValue::Complex32(ArrayD::zeros(ndarray::IxDyn(&[
+                        2, 4,
+                    ])))),
+                ),
+            ]))
+            .unwrap();
+        table.save(TableOptions::new(&path)).unwrap();
+        let cal = MeasurementSet::open(&path).unwrap();
+        let rows = read_clip_times(&cal, &[0], "legacy.gcal", None).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].group, [0, -1, 3, 1, 2, 0, -1]);
     }
 }

@@ -69,7 +69,8 @@ impl FitGeometry<'_> {
         ];
         let area = gaussian_area(angular[0], angular[1]);
         let (integrated, flux_unit) = self.sky.integrated_flux(peak, area);
-        let level = noise.uncertainty(peak, integrated, angular, fixed);
+        let flux_per_peak = self.sky.integrated_flux(1., area).0;
+        let level = noise.uncertainty(peak, integrated, flux_per_peak, angular, fixed);
         let direction = MDirection::from_angles(
             world[0],
             world[1],
@@ -140,14 +141,19 @@ impl FitGeometry<'_> {
                 let ellipse = Ellipse::new(source.major, source.minor, source.position_angle)
                     .map_err(invalid)?;
                 *result.shape_mut() = component_shape(ellipse, direction, &axis_error)?;
-                let ratio = area / source.area();
-                if ratio < 1e6 {
-                    measurement.deconvolved_peak = Some(measurement.peak.map(|peak| peak * ratio));
+                let source_area = source.area();
+                if source_area > 0. {
+                    let ratio = area / source_area;
+                    if ratio.is_finite() && ratio < 1e6 {
+                        measurement.deconvolved_peak =
+                            Some(measurement.peak.map(|peak| peak * ratio));
+                    }
                 }
+                let normalized_pa = result.shape().parameters()[2];
                 summary.deconvolved = [
                     source.major,
                     source.minor,
-                    source.position_angle,
+                    normalized_pa,
                     axis_error.major,
                     axis_error.minor,
                     axis_error.angle,

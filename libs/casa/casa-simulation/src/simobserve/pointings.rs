@@ -2,14 +2,16 @@
 //! The pointings: laid out by `calc_pointings2` or read from `ptgfile`,
 //! written to `<stem>.ptg.txt`, and checked against the model's extent.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use casa_core::quanta::Quantity;
 
 use super::antennas::Array;
 use super::sky::Sky;
-use super::{Run, SimobserveError, entry_exists, make_way, python, remove};
-use crate::simutil::direction::{Directions, is_direction, median_direction, split_direction};
+use super::{Run, SimobserveError, entry_exists, make_way, python, remove, same_file};
+use crate::simutil::direction::{
+    Directions, is_direction, median_direction, split_direction, wrap_angle,
+};
 use crate::simutil::pointings::{PBCOEFF, calc_pointings, read_pointings, write_pointings};
 use crate::simutil::{SimutilError, qa};
 
@@ -138,6 +140,11 @@ fn integration(text: &str) -> Result<(String, f64), SimobserveError> {
         }
         qa::value_in(&quantity, "s")?
     };
+    if !seconds.is_finite() || seconds < 0.0 {
+        return Err(SimobserveError::raised(format!(
+            "integration time {text} must be finite and non-negative"
+        )));
+    }
     Ok((format!("{seconds:.6}s"), seconds))
 }
 
@@ -154,7 +161,7 @@ fn spacing(given: &str, uvmode: bool, beam_arcsec: f64) -> Result<String, Simobs
         spacing = format!("{:.6}PB", 0.5 / PBCOEFF);
     }
     if let Some(number) = primary_beams(&spacing.to_uppercase()) {
-        if beam_arcsec <= 0. {
+        if !(beam_arcsec.is_finite() && beam_arcsec > 0.) {
             return Err(SimobserveError::raised(
                 "Can't calculate pointingspacing in terms of primary beam because antennalist \
                  is not specified",
@@ -163,7 +170,13 @@ fn spacing(given: &str, uvmode: bool, beam_arcsec: f64) -> Result<String, Simobs
         let beams: f64 = number.parse().map_err(|_| {
             SimobserveError::raised(format!("could not convert string to float: '{number}'"))
         })?;
-        spacing = format!("{:.6}arcsec", beams * beam_arcsec);
+        let scaled = beams * beam_arcsec;
+        if !(scaled.is_finite() && scaled >= 0.0) {
+            return Err(SimobserveError::raised(format!(
+                "pointingspacing '{given}' is not finite"
+            )));
+        }
+        spacing = format!("{scaled:.6}arcsec");
     }
     Ok(spacing)
 }
@@ -231,9 +244,12 @@ fn read_file(
     integration_s: f64,
 ) -> Result<(PathBuf, Pointings), SimobserveError> {
     let name = run.parameters.ptgfile.replace("$project", &run.stem);
+    if name.is_empty() {
+        return Err(SimobserveError::raised("Can't find pointing file "));
+    }
     let project_file = run.file(".ptg.txt");
     let in_workspace = run.request.input_path(&name);
-    let path = if !name.is_empty() && in_workspace.exists() {
+    let path = if in_workspace.exists() {
         if !same_file(&in_workspace, &project_file) {
             make_way(&project_file)?;
             std::fs::copy(&in_workspace, &project_file)
@@ -251,9 +267,21 @@ fn read_file(
     };
     let file = read_pointings(&path)?;
     let mut times_s = file.times;
+    if let Some(&bad) = times_s.iter().find(|&&time| !time.is_finite()) {
+        return Err(SimobserveError::raised(format!(
+            "pointing file {} contains non-finite exposure time {bad}",
+            path.display()
+        )));
+    }
     let longest = times_s.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     if longest <= 0. {
         times_s = vec![integration_s; file.pointings.len()];
+    }
+    if let Some(&bad) = times_s.iter().find(|&&time| time < 0.0) {
+        return Err(SimobserveError::raised(format!(
+            "pointing file {} contains negative exposure time {bad}",
+            path.display()
+        )));
     }
     let shortest = times_s.iter().copied().fold(f64::INFINITY, f64::min);
     if shortest < integration_s {
@@ -268,14 +296,6 @@ fn read_file(
         integration,
     };
     Ok((path, pointings))
-}
-
-/// Whether `a` and `b` are the same file (CASA's `copyfile` would raise).
-fn same_file(a: &Path, b: &Path) -> bool {
-    match (a.canonicalize(), b.canonicalize()) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    }
 }
 
 /// Whether any pointing falls within the model's extent and half a
@@ -293,7 +313,9 @@ fn overlaps(pointings: &[String], sky: &Sky, beam_arcsec: f64) -> Result<bool, S
         .any(|offset| offset[0].abs() < x_max && offset[1].abs() < y_max))
 }
 
-/// Offsets in degrees, preserving CASA's median centre and RA wrapping.
+/// Offsets in degrees from the model's centre, wrapping RA across 0h/24h
+/// via the shortest signed separation (correcting CASA's `mra`-typo wrap
+/// defect in `task_simobserve.py`).
 pub(super) fn relative_offsets(
     pointings: &[String],
     sky: &Sky,
@@ -302,26 +324,13 @@ pub(super) fn relative_offsets(
     let centre = split_direction(&centred.centre)?;
     let model = split_direction(&sky.model.refdir)?;
     let degrees = |angle: &Quantity| qa::convert(angle, "deg");
-    let (mut ra, mut model_ra) = (
-        degrees(&centre.longitude)?.value(),
-        degrees(&model.longitude)?.value(),
-    );
+    let ra = degrees(&centre.longitude)?.value();
+    let model_ra = degrees(&model.longitude)?.value();
     let dec = degrees(&centre.latitude)?;
     let model_dec = degrees(&model.latitude)?.value();
-    // CASA's test repeats `mra` where it means `ra` the second time.
-    let near_zero = model_ra.abs() < 10.
-        || (model_ra - 360.).abs() < 10.
-        || ra.abs() < 10.
-        || (model_ra - 360.).abs() < 10.;
-    let wrap = if near_zero { 180. } else { 360. };
-    if ra >= wrap {
-        ra -= 360.;
-    }
-    if model_ra >= wrap {
-        model_ra -= 360.;
-    }
+    let delta_ra = wrap_angle(ra, model_ra, 360.0) - model_ra;
     let shift = [
-        (ra - model_ra) * qa::value_in(&dec, "rad")?.cos(),
+        delta_ra * qa::value_in(&dec, "rad")?.cos(),
         dec.value() - model_dec,
     ];
     tracing::info!("center = {}", centred.centre);
@@ -363,6 +372,8 @@ mod tests {
         );
         assert_eq!(spacing("2arcsec", true, 10.).expect("a spacing"), "2arcsec");
         assert!(spacing("", true, 0.).is_err());
+        assert!(spacing("", true, f64::NAN).is_err());
+        assert!(spacing("", true, f64::INFINITY).is_err());
         let error = spacing("1x5PB", true, 10.).expect_err("not a float");
         assert_eq!(
             error.to_string(),
@@ -376,6 +387,9 @@ mod tests {
         assert_eq!(read("10s"), ("10.000000s".to_string(), 10.));
         assert_eq!(read("1min"), ("60.000000s".to_string(), 60.));
         assert_eq!(read("2.5"), ("2.500000s".to_string(), 2.5));
+        assert_eq!(read("0s"), ("0.000000s".to_string(), 0.));
+        assert!(integration("-5s").is_err());
+        assert!(integration("1e400s").is_err());
         let error = integration("10m").expect_err("metres");
         assert!(
             error
@@ -385,5 +399,94 @@ mod tests {
         );
         let error = integration("").expect_err("empty");
         assert_eq!(error.to_string(), "can't interpret '' as a CASA quantity");
+    }
+
+    #[test]
+    fn relative_offsets_wrap_across_ra_zero_when_model_is_past_ten_degrees() {
+        let sky = Sky {
+            components_only: false,
+            model: super::super::sky::Model {
+                refdir: "J2000 00h48m00 +00d00m00".to_string(),
+                cell: [qa::read("1deg").unwrap(), qa::read("1deg").unwrap()],
+                size: [qa::read("32deg").unwrap(), qa::read("32deg").unwrap()],
+                nchan: 1,
+                specrefval: qa::read("100MHz").unwrap(),
+                specrefpix: 0.0,
+                width: qa::read("1MHz").unwrap(),
+                stokes: "I".to_string(),
+            },
+            image: None,
+            flat: PathBuf::new(),
+        };
+        let pointings = vec!["J2000 23h56m00 +00d00m00".to_string()];
+        let offsets = relative_offsets(&pointings, &sky).expect("wrapped offsets");
+        assert!((offsets[0][0] + 13.0).abs() < 1e-6, "got {:?}", offsets[0]);
+        assert!(offsets[0][1].abs() < 1e-6, "got {:?}", offsets[0]);
+        assert!(overlaps(&pointings, &sky, 5800.0).expect("overlap check"));
+    }
+
+    #[test]
+    fn read_file_refuses_empty_name_and_invalid_exposure_times() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("p");
+        std::fs::create_dir(&project).unwrap();
+        let dummy = dir.path().join("dummy");
+        std::fs::write(&dummy, "").unwrap();
+        let make_run = |ptgfile: String| {
+            let resources =
+                crate::SessionResources::from_controls(&crate::ExecutionControls::default())
+                    .unwrap();
+            super::super::SimobserveRequest {
+                workspace: None,
+                parameters: super::super::SimobserveParameters {
+                    project: project.display().to_string(),
+                    skymodel: dummy.display().to_string(),
+                    antennalist: "alma.out01.cfg".into(),
+                    setpointings: false,
+                    ptgfile,
+                    ..super::super::SimobserveParameters::default()
+                },
+                data_roots: Vec::new(),
+                options: crate::SimulatorOptions {
+                    measures: casa_test_support::deterministic_measures_provider(),
+                    resources,
+                    now: casa_core::measures::MEpoch::from_mjd(
+                        60_000.0,
+                        casa_core::measures::EpochRef::UTC,
+                    ),
+                },
+            }
+        };
+        let req = make_run(String::new());
+        let run = Run::start(&req, false, None).unwrap();
+        let err = read_file(&run, "10.000000s".into(), 10.0)
+            .err()
+            .unwrap()
+            .to_string();
+        assert_eq!(err, "Can't find pointing file ");
+
+        let bad_ptg = dir.path().join("mixed.ptg.txt");
+        std::fs::write(
+            &bad_ptg,
+            "J2000 19:00:00 -23.00.00  10.0\nJ2000 19:00:01 -23.00.00  -5.0\n",
+        )
+        .unwrap();
+        let req = make_run(bad_ptg.display().to_string());
+        let run = Run::start(&req, false, None).unwrap();
+        let err = read_file(&run, "10.000000s".into(), 10.0)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("negative exposure time"), "{err}");
+
+        let nan_ptg = dir.path().join("nan.ptg.txt");
+        std::fs::write(&nan_ptg, "J2000 19:00:00 -23.00.00  nan\n").unwrap();
+        let req = make_run(nan_ptg.display().to_string());
+        let run = Run::start(&req, false, None).unwrap();
+        let err = read_file(&run, "10.000000s".into(), 10.0)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("non-finite exposure time"), "{err}");
     }
 }

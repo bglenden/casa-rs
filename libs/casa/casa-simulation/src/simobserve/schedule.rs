@@ -22,6 +22,10 @@ use crate::simutil::{SimutilError, qa};
 /// is given, LSRK.
 const ADDCOMPONENT_FREQUENCY_HZ: f64 = 1.42e9;
 
+/// Upper bound on scheduled target pointings so extreme `totaltime` / tiny
+/// exposure inputs fail cleanly instead of looping or exhausting memory.
+const MAX_SCHEDULED_TARGETS: usize = 10_000_000;
+
 /// The phase calibrator observed between passes over the map.
 pub(super) struct Calibrator {
     /// `caldirection`.
@@ -38,6 +42,12 @@ pub(super) fn calibrator(run: &mut Run<'_>) -> Result<Option<Calibrator>, Simobs
         return Err(SimutilError::Quantity(parameters.calflux.clone()).into());
     }
     let flux_jy = qa::value_in(&qa::read(&parameters.calflux)?, "Jy")?;
+    if !flux_jy.is_finite() {
+        return Err(SimobserveError::raised(format!(
+            "calflux {} must be finite",
+            parameters.calflux
+        )));
+    }
     let mut direction = parameters.caldirection.clone();
     if direction.chars().count() < 4 {
         direction.clear();
@@ -45,12 +55,12 @@ pub(super) fn calibrator(run: &mut Run<'_>) -> Result<Option<Calibrator>, Simobs
     if !(flux_jy > 0. && !direction.is_empty() && run.uvmode) {
         return Ok(None);
     }
-    let path = run.file(".cal.cclist");
-    remove(&path)?;
     if !is_direction(&direction) {
         return Err(SimutilError::Direction(direction).into());
     }
     let (refer, [longitude, latitude]) = direction_measure(&direction)?;
+    let path = run.file(".cal.cclist");
+    remove(&path)?;
     let mut list = ComponentList::new();
     list.push(
         SkyComponent::new(
@@ -122,8 +132,27 @@ pub(super) fn schedule(
         python(offset_s / 3600.)
     );
     let calibrator_s = qa::value_in(&qa::read(&pointings.integration)?, "s")?;
+    if !calibrator_s.is_finite() || calibrator_s < 0.0 {
+        return Err(SimobserveError::raised(format!(
+            "integration time {} must be finite and non-negative",
+            pointings.integration
+        )));
+    }
     let times = &pointings.times_s;
     let fields = pointings.pointings.len();
+    if fields == 0 || times.len() < fields {
+        return Err(SimobserveError::raised(
+            "pointing list has fewer exposure times than pointings",
+        ));
+    }
+    if times[..fields]
+        .iter()
+        .any(|&time| !time.is_finite() || time < 0.0)
+    {
+        return Err(SimobserveError::raised(
+            "pointing exposure times must be finite and non-negative",
+        ));
+    }
     let total_s = total_time(
         &parameters.totaltime,
         times,
@@ -138,11 +167,17 @@ pub(super) fn schedule(
     }
     let pass_s = times[..fields].iter().fold(0., |sum, time| sum + time)
         + if calibrator { calibrator_s } else { 0. };
-    if total_s > 0. && pass_s <= 0. {
+    if !pass_s.is_finite() || (total_s > 0. && pass_s <= 0.) {
         return Err(SimobserveError::raised(format!(
             "a pass over the {fields} pointings takes {}s, so totaltime {} never ends",
             python(pass_s),
             parameters.totaltime
+        )));
+    }
+    if calibrator_s <= 0.0 && (total_s > 0.0 || calibrator) {
+        return Err(SimobserveError::raised(format!(
+            "integration time {} must be positive",
+            pointings.integration
         )));
     }
     let steps = steps(
@@ -150,7 +185,7 @@ pub(super) fn schedule(
         total_s,
         offset_s,
         calibrator.then_some(calibrator_s),
-    );
+    )?;
     Ok(Schedule { reference, steps })
 }
 
@@ -159,42 +194,79 @@ pub(super) fn schedule(
 /// used; with a calibrator, its scan of `calibrator_s` before the first
 /// pass and after each. The pointings of a pass the time ends inside are
 /// observed, calibrator or not (CASA drops them with a calibrator).
-fn steps(times_s: &[f64], total_s: f64, offset_s: f64, calibrator_s: Option<f64>) -> Vec<Step> {
+fn steps(
+    times_s: &[f64],
+    total_s: f64,
+    offset_s: f64,
+    calibrator_s: Option<f64>,
+) -> Result<Vec<Step>, SimobserveError> {
     let mut start_s = -total_s / 2.0 + offset_s;
+    if !start_s.is_finite() {
+        return Err(SimobserveError::raised(
+            "observation start time is not finite",
+        ));
+    }
     let first_s = start_s;
     let mut steps = Vec::new();
     if let Some(calibrator_s) = calibrator_s {
-        steps.push(Step::Calibrator {
-            start_s,
-            stop_s: start_s + calibrator_s,
-        });
-        start_s += calibrator_s;
+        let stop_s = start_s + calibrator_s;
+        if !stop_s.is_finite() {
+            return Err(SimobserveError::raised(
+                "observation schedule time overflowed",
+            ));
+        }
+        steps.push(Step::Calibrator { start_s, stop_s });
+        start_s = stop_s;
     }
     let mut targets = Vec::new();
     let mut field = 0;
+    let mut pass_start_s = start_s;
+    let mut scheduled_targets = 0usize;
     while start_s - first_s < total_s {
+        if scheduled_targets >= MAX_SCHEDULED_TARGETS {
+            return Err(SimobserveError::raised(format!(
+                "observation schedule exceeds {MAX_SCHEDULED_TARGETS} pointings"
+            )));
+        }
         let stop_s = start_s + times_s[field];
+        if !stop_s.is_finite() {
+            return Err(SimobserveError::raised(
+                "observation schedule time overflowed",
+            ));
+        }
         targets.push(Target {
             field,
             start_s,
             stop_s,
         });
+        scheduled_targets += 1;
         field += 1;
         start_s = stop_s;
         if field == times_s.len() {
             if let Some(calibrator_s) = calibrator_s {
                 let stop_s = start_s + calibrator_s;
+                if !stop_s.is_finite() {
+                    return Err(SimobserveError::raised(
+                        "observation schedule time overflowed",
+                    ));
+                }
                 steps.push(Step::Targets(std::mem::take(&mut targets)));
                 steps.push(Step::Calibrator { start_s, stop_s });
                 start_s = stop_s;
             }
+            if start_s <= pass_start_s {
+                return Err(SimobserveError::raised(
+                    "observation schedule cannot advance time at this offset and duration",
+                ));
+            }
+            pass_start_s = start_s;
             field = 0;
         }
     }
     if !targets.is_empty() {
         steps.push(Step::Targets(targets));
     }
-    steps
+    Ok(steps)
 }
 
 /// `refdate` at 00:00 UTC: its date, `(\d*/\d+/\d+)`, with any time after
@@ -265,10 +337,10 @@ fn hour_angle(hourangle: &str) -> Result<f64, SimobserveError> {
             offset_s = Some(seconds.value());
         }
     }
-    offset_s.ok_or_else(|| {
+    offset_s.filter(|value| value.is_finite()).ok_or_else(|| {
         SimobserveError::raised(format!(
-            "Cannot interpret your hourangle parameter {hourangle} as a time quantity e.g. '5h', \
-             30min'"
+            "Cannot interpret your hourangle parameter {hourangle} as a time quantity e.g. \
+                 '5h', 30min'"
         ))
     })
 }
@@ -290,6 +362,9 @@ fn total_time(
         return Err(not_a_time());
     }
     let total = qa::read(totaltime)?;
+    if !total.value().is_finite() {
+        return Err(not_a_time());
+    }
     if total.value() < 0. {
         return Err(SimobserveError::raised(
             "Negative totaltime is not allowed.",
@@ -299,13 +374,20 @@ fn total_time(
         let pass_s = times_s.iter().fold(0., |sum, time| sum + time) + calibrator_s.unwrap_or(0.);
         let passes: f64 = totaltime.trim().parse().unwrap_or(total.value());
         let total_s = passes * pass_s;
+        if !total_s.is_finite() || total_s < 0.0 {
+            return Err(not_a_time());
+        }
         tracing::info!("Total observing time = {}s.", python(total_s));
         return Ok(total_s);
     }
     if !qa::conforms(&total, "s") {
         return Err(not_a_time());
     }
-    Ok(qa::value_in(&total, "s")?)
+    let total_s = qa::value_in(&total, "s")?;
+    if !total_s.is_finite() || total_s < 0.0 {
+        return Err(not_a_time());
+    }
+    Ok(total_s)
 }
 
 #[cfg(test)]
@@ -337,6 +419,7 @@ mod tests {
         assert_eq!(seconds("30min"), 1800.);
         assert_eq!(seconds("30deg"), 7200.);
         assert!(hour_angle("soon").is_err());
+        assert!(hour_angle("1e308h").is_err());
     }
 
     fn fields(step: &Step) -> Vec<usize> {
@@ -350,7 +433,7 @@ mod tests {
     fn passes_repeat_until_the_time_is_used() {
         // 3 pointings of 10 s for 50 s, centred on the transit: one
         // observemany of 1.67 passes, as CASA calls it.
-        let steps = steps(&[10., 10., 10.], 50., 0., None);
+        let steps = steps(&[10., 10., 10.], 50., 0., None).expect("steps");
         assert_eq!(steps.len(), 1);
         assert_eq!(fields(&steps[0]), [0, 1, 2, 0, 1]);
         let Step::Targets(targets) = &steps[0] else {
@@ -364,18 +447,28 @@ mod tests {
     fn a_calibrator_brackets_each_pass_and_the_last_pass_is_kept() {
         // Two whole passes (totaltime "2"): calibrator, pass, calibrator,
         // pass, calibrator, as CASA observes them.
-        let whole = steps(&[10., 10.], 2. * 30., 0., Some(10.));
+        let whole = steps(&[10., 10.], 2. * 30., 0., Some(10.)).expect("steps");
         let kinds: Vec<_> = whole.iter().map(fields).collect();
         assert_eq!(kinds, [vec![], vec![0, 1], vec![], vec![0, 1], vec![]]);
         // Time ending inside the second pass: CASA drops its pointing,
         // casa-rs observes it.
-        let partial = steps(&[10., 10.], 45., 0., Some(10.));
+        let partial = steps(&[10., 10.], 45., 0., Some(10.)).expect("steps");
         let kinds: Vec<_> = partial.iter().map(fields).collect();
         assert_eq!(kinds, [vec![], vec![0, 1], vec![], vec![0]]);
         // Less time than a pass: CASA observes the calibrator alone.
-        let short = steps(&[10., 10., 10.], 15., 0., Some(10.));
+        let short = steps(&[10., 10., 10.], 15., 0., Some(10.)).expect("steps");
         let kinds: Vec<_> = short.iter().map(fields).collect();
         assert_eq!(kinds, [vec![], vec![0]]);
+    }
+
+    #[test]
+    fn steps_refuses_stagnant_or_unbounded_schedules() {
+        // At |offset_s| = 1e20, adding 10 s does not advance f64 time.
+        let error = steps(&[10., 10.], 60., 1e20, None).expect_err("stagnant schedule");
+        assert!(error.to_string().contains("cannot advance time"), "{error}");
+        // Huge total_s with finite progress hits the pointing cap instead of OOMing.
+        let error = steps(&[1.0], 1e12, 0., None).expect_err("unbounded schedule");
+        assert!(error.to_string().contains("exceeds"), "{error}");
     }
 
     #[test]
@@ -389,5 +482,52 @@ mod tests {
         assert!(total_time("-1s", &times, None).is_err());
         assert!(total_time("3m", &times, None).is_err());
         assert!(total_time("", &times, None).is_err());
+        assert!(total_time("1e400s", &times, None).is_err());
+        assert!(total_time("1e308", &times, None).is_err());
+    }
+
+    #[test]
+    fn calibrator_validates_flux_and_direction_before_removing_existing_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("p");
+        std::fs::create_dir(&project).unwrap();
+        let dummy = dir.path().join("dummy");
+        std::fs::write(&dummy, "").unwrap();
+        let existing = project.join("p.alma.out01.cal.cclist");
+        std::fs::create_dir(&existing).unwrap();
+        std::fs::write(existing.join("sentinel"), "keep").unwrap();
+        let resources =
+            crate::SessionResources::from_controls(&crate::ExecutionControls::default()).unwrap();
+        let make_req = |calflux: &str, caldirection: &str| super::super::SimobserveRequest {
+            workspace: None,
+            parameters: super::super::SimobserveParameters {
+                project: project.display().to_string(),
+                skymodel: dummy.display().to_string(),
+                antennalist: "alma.out01.cfg".into(),
+                calflux: calflux.into(),
+                caldirection: caldirection.into(),
+                ..super::super::SimobserveParameters::default()
+            },
+            data_roots: Vec::new(),
+            options: crate::SimulatorOptions {
+                measures: casa_test_support::deterministic_measures_provider(),
+                resources,
+                now: casa_core::measures::MEpoch::from_mjd(
+                    60_000.0,
+                    casa_core::measures::EpochRef::UTC,
+                ),
+            },
+        };
+        let req = make_req("1e400Jy", "J2000 19h00m00 -23d00m00");
+        let mut run = Run::start(&req, false, None).unwrap();
+        assert!(calibrator(&mut run).is_err());
+
+        let req = make_req("1Jy", "invalid direction string");
+        let mut run = Run::start(&req, false, None).unwrap();
+        assert!(calibrator(&mut run).is_err());
+        assert_eq!(
+            std::fs::read_to_string(existing.join("sentinel")).unwrap(),
+            "keep"
+        );
     }
 }
