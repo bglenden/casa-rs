@@ -346,9 +346,21 @@ pub fn get_array<'a>(table: &'a Table, row: usize, col: &str) -> MsResult<&'a Ar
     Ok(table.cell_accessor(row, col)?.array()?)
 }
 
+fn check_row_bounds(table: &Table, row: usize, col: &str) -> MsResult<()> {
+    if row >= table.row_count() {
+        return Err(MsError::InvalidIndex {
+            context: col.into(),
+            index: row,
+            max: table.row_count(),
+        });
+    }
+    Ok(())
+}
+
 /// Extract an optional `i32` from a scalar cell.
 pub(crate) fn optional_i32(table: &Table, row: usize, col: &str) -> MsResult<Option<i32>> {
     if !has_column(table, col) {
+        check_row_bounds(table, row, col)?;
         return Ok(None);
     }
     Ok(Some(get_i32(table, row, col)?))
@@ -357,6 +369,7 @@ pub(crate) fn optional_i32(table: &Table, row: usize, col: &str) -> MsResult<Opt
 /// Extract an optional `f64` from a scalar cell.
 pub(crate) fn optional_f64(table: &Table, row: usize, col: &str) -> MsResult<Option<f64>> {
     if !has_column(table, col) {
+        check_row_bounds(table, row, col)?;
         return Ok(None);
     }
     Ok(Some(get_f64(table, row, col)?))
@@ -365,6 +378,7 @@ pub(crate) fn optional_f64(table: &Table, row: usize, col: &str) -> MsResult<Opt
 /// Extract an optional `bool` from a scalar cell.
 pub(crate) fn optional_bool(table: &Table, row: usize, col: &str) -> MsResult<Option<bool>> {
     if !has_column(table, col) {
+        check_row_bounds(table, row, col)?;
         return Ok(None);
     }
     Ok(Some(get_bool(table, row, col)?))
@@ -373,6 +387,7 @@ pub(crate) fn optional_bool(table: &Table, row: usize, col: &str) -> MsResult<Op
 /// Extract an optional `String` from a scalar cell.
 pub(crate) fn optional_string(table: &Table, row: usize, col: &str) -> MsResult<Option<String>> {
     if !has_column(table, col) {
+        check_row_bounds(table, row, col)?;
         return Ok(None);
     }
     Ok(Some(get_string(table, row, col)?))
@@ -385,6 +400,7 @@ pub(crate) fn optional_array<'a>(
     col: &str,
 ) -> MsResult<Option<&'a ArrayValue>> {
     if !has_column(table, col) {
+        check_row_bounds(table, row, col)?;
         return Ok(None);
     }
     if !table.is_cell_defined(row, col)? {

@@ -65,16 +65,17 @@ impl FieldDirectionPolynomial {
     pub fn at_seconds(&self, seconds: f64) -> MetadataDirection {
         let mut direction = self.direction.clone();
         let delta = seconds - self.origin;
-        if seconds < 1. || delta.abs() <= 1e-13 {
+        if self.terms.is_empty() || seconds < 1. || delta.abs() <= 1e-13 {
             return direction;
         }
         let mut angles = signed_angles(&direction.direction);
-        let mut factor = 1.;
-        for term in &self.terms {
-            factor *= delta;
-            angles[0] += term[0] * factor;
-            angles[1] += term[1] * factor;
+        let [mut lon_acc, mut lat_acc] = [0.0, 0.0];
+        for term in self.terms.iter().rev() {
+            lon_acc = lon_acc * delta + term[0];
+            lat_acc = lat_acc * delta + term[1];
         }
+        angles[0] += lon_acc * delta;
+        angles[1] += lat_acc * delta;
         direction.direction =
             MDirection::from_angles(angles[0], angles[1], direction.direction.refer());
         direction
@@ -119,8 +120,9 @@ impl MsField<'_> {
             return Ok(None);
         }
         let values = self.phase_dir(row)?;
-        let origin = self.time(row)?;
+        let origin = self.field_time_seconds(row)?;
         let cell = DirectionCell::new(self.table(), "PHASE_DIR", row, values)?;
+        cell.check_polynomial_len(order)?;
         FieldDirectionPolynomial::read(
             origin,
             cell.coefficient(0)?,
@@ -173,6 +175,15 @@ impl MsField<'_> {
         Ok(Some(MRadialVelocity::new(velocity, reference)))
     }
 
+    fn field_time_seconds(&self, row: usize) -> MsResult<f64> {
+        let scale = time_seconds_scale_for_row(self.table(), "TIME", row)?;
+        let origin = self.time(row)? * scale;
+        if !origin.is_finite() {
+            return Err(MsError::InvalidInput("Nonfinite FIELD TIME".into()));
+        }
+        Ok(origin)
+    }
+
     fn metadata_direction(
         &self,
         row: usize,
@@ -217,6 +228,7 @@ impl MsField<'_> {
             if seconds < 1. || (seconds - origin).abs() <= 1e-13 {
                 return Ok(direction);
             }
+            cell.check_polynomial_len(order)?;
             return FieldDirectionPolynomial::read(
                 origin,
                 direction,
@@ -261,20 +273,26 @@ impl MsField<'_> {
         time: DirectionTime<'_>,
     ) -> MsResult<(f64, f64, EpochRef)> {
         let reference = field_epoch_reference(self.table(), row)?;
-        let origin = self.time(row)?;
+        let origin = self.field_time_seconds(row)?;
         let seconds = match time {
             DirectionTime::FieldSeconds(seconds) => seconds,
             DirectionTime::Epoch(Some(epoch))
                 if epoch.refer() == reference && epoch.offset().is_none() && !epoch.is_razing() =>
             {
-                epoch.value().as_mjd() * 86400.
+                let value = epoch.value();
+                value.day() * 86_400.0 + value.frac_as_seconds()
             }
             DirectionTime::Epoch(Some(epoch)) => {
                 let frame = MeasFrame::new().with_measures(open_measures_runtime()?);
-                epoch.convert_to(reference, &frame)?.value().as_mjd() * 86400.
+                let converted = epoch.convert_to(reference, &frame)?;
+                let value = converted.value();
+                value.day() * 86_400.0 + value.frac_as_seconds()
             }
             DirectionTime::Epoch(None) => 0.,
         };
+        if !seconds.is_finite() {
+            return Err(MsError::InvalidInput("Nonfinite direction epoch".into()));
+        }
         Ok((seconds, origin, reference))
     }
 }
@@ -303,8 +321,13 @@ fn ephemeris_direction(
 
 fn ephemeris_mjd(seconds: f64, origin: f64, reference: EpochRef) -> MsResult<f64> {
     let time = if seconds == 0. { origin } else { seconds };
+    if !time.is_finite() {
+        return Err(MsError::InvalidInput("Nonfinite ephemeris epoch".into()));
+    }
     if reference == EpochRef::UTC {
-        return Ok(time / 86_400.);
+        return Ok(MEpoch::from_mjd_seconds(time, EpochRef::UTC)
+            .value()
+            .as_mjd());
     }
     let frame = MeasFrame::new().with_measures(open_measures_runtime()?);
     Ok(MEpoch::from_mjd_seconds(time, reference)
@@ -315,34 +338,238 @@ fn ephemeris_mjd(seconds: f64, origin: f64, reference: EpochRef) -> MsResult<f64
 
 pub(super) fn signed_angles(direction: &MDirection) -> [f64; 2] {
     let [x, y, z] = direction.cosines();
-    [if x == 0. && y == 0. { 0. } else { y.atan2(x) }, z.asin()]
+    [
+        if x == 0. && y == 0. { 0. } else { y.atan2(x) },
+        z.clamp(-1.0, 1.0).asin(),
+    ]
+}
+
+fn parse_unit_factor(
+    column: &str,
+    unit: &str,
+    base_name: &str,
+    dimension: Dimension,
+    kind_label: &str,
+) -> MsResult<f64> {
+    if unit == base_name {
+        return Ok(1.0);
+    }
+    let parsed = casacore_unit(unit).map_err(|error| MsError::InvalidInput(error.to_string()))?;
+    if parsed.val().dim != UnitDim::basis(dimension) {
+        return Err(MsError::InvalidInput(format!(
+            "{column} requires {kind_label} units"
+        )));
+    }
+    let factor = parsed.val().factor;
+    if !factor.is_finite() || factor <= 0.0 {
+        return Err(MsError::InvalidInput(format!(
+            "{column} has an invalid {kind_label} unit scale"
+        )));
+    }
+    Ok(factor)
+}
+
+fn extract_unit_strings(column: &str, value: &Value, max_len: usize) -> MsResult<Vec<String>> {
+    match value {
+        Value::Scalar(ScalarValue::String(unit)) => Ok(vec![unit.clone()]),
+        Value::Array(ArrayValue::String(values)) => {
+            if values.ndim() != 1 || values.is_empty() || values.len() > max_len {
+                return Err(MsError::InvalidInput(format!(
+                    "{column} unit keyword must be a nonempty 1-D string array of length <= {max_len}"
+                )));
+            }
+            Ok(values.iter().cloned().collect())
+        }
+        _ => Err(MsError::InvalidInput(format!(
+            "{column} unit keyword must be a string or 1-D string array"
+        ))),
+    }
+}
+
+fn resolve_column_units(
+    table: &Table,
+    column: &str,
+    row: Option<usize>,
+    max_len: usize,
+) -> MsResult<Option<Vec<String>>> {
+    let Some(keywords) = table.column_keywords(column) else {
+        return Ok(None);
+    };
+    if let Some(var_units) = keywords.get("VariableUnits") {
+        let Value::Scalar(ScalarValue::String(units_col)) = var_units else {
+            return Err(MsError::InvalidInput(format!(
+                "{column} VariableUnits keyword must be a string"
+            )));
+        };
+        if units_col.is_empty() {
+            return Err(MsError::InvalidInput(format!(
+                "{column} VariableUnits keyword must be nonempty"
+            )));
+        }
+        let Some(row) = row else {
+            return Err(MsError::InvalidInput(format!(
+                "{column} uses VariableUnits ({units_col}), which requires a row index"
+            )));
+        };
+        let cell = table
+            .cell_accessor(row, units_col)?
+            .value()?
+            .ok_or_else(|| {
+                MsError::InvalidInput(format!("Missing VariableUnits in {units_col} row {row}"))
+            })?;
+        return extract_unit_strings(column, cell, max_len).map(Some);
+    }
+    match keywords.get("QuantumUnits") {
+        Some(value) => extract_unit_strings(column, value, max_len).map(Some),
+        None => Ok(None),
+    }
 }
 
 pub(crate) fn direction_radians(table: &Table, column: &str) -> MsResult<[f64; 2]> {
-    let units = table
-        .column_keywords(column)
-        .and_then(|metadata| metadata.get("QuantumUnits"));
-    let scale = |axis| {
-        let unit = match units {
-            Some(Value::Array(ArrayValue::String(values))) => values
-                .iter()
-                .nth(axis)
-                .or_else(|| values.first())
-                .map(String::as_str),
-            Some(Value::Scalar(ScalarValue::String(value))) => Some(value.as_str()),
-            _ => None,
-        }
-        .unwrap_or("rad");
-        if unit == "rad" {
-            return Ok(1.0);
-        }
-        let unit = casacore_unit(unit).map_err(|error| MsError::InvalidInput(error.to_string()))?;
-        if unit.val().dim != UnitDim::basis(Dimension::Angle) {
-            return Err(MsError::InvalidInput(format!(
-                "{column} requires angular units"
-            )));
-        }
-        Ok(unit.val().factor)
+    resolve_direction_radians(table, column, None)
+}
+
+pub(super) fn direction_radians_for_row(
+    table: &Table,
+    column: &str,
+    row: usize,
+) -> MsResult<[f64; 2]> {
+    resolve_direction_radians(table, column, Some(row))
+}
+
+fn resolve_direction_radians(
+    table: &Table,
+    column: &str,
+    row: Option<usize>,
+) -> MsResult<[f64; 2]> {
+    let Some(units) = resolve_column_units(table, column, row, 2)? else {
+        return Ok([1.0, 1.0]);
     };
-    Ok([scale(0)?, scale(1)?])
+    let axis0 = parse_unit_factor(column, &units[0], "rad", Dimension::Angle, "angular")?;
+    let axis1 = match units.get(1) {
+        Some(unit) => parse_unit_factor(column, unit, "rad", Dimension::Angle, "angular")?,
+        None => axis0,
+    };
+    Ok([axis0, axis1])
+}
+
+pub(super) fn time_seconds_scale_for_row(table: &Table, column: &str, row: usize) -> MsResult<f64> {
+    let Some(units) = resolve_column_units(table, column, Some(row), 1)? else {
+        return Ok(1.0);
+    };
+    parse_unit_factor(column, &units[0], "s", Dimension::Time, "time")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::column_def::build_table_schema;
+    use crate::schema;
+    use casa_core::measures::direction::DirectionRef;
+    use casa_core::{RecordField, RecordValue};
+    use ndarray::ArrayD;
+
+    fn make_field_row(num_poly: i32, dir: ArrayValue, time: f64) -> RecordValue {
+        RecordValue::new(vec![
+            RecordField::new("CODE", Value::Scalar(ScalarValue::String("T".into()))),
+            RecordField::new("DELAY_DIR", Value::Array(dir.clone())),
+            RecordField::new("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
+            RecordField::new("NAME", Value::Scalar(ScalarValue::String("F0".into()))),
+            RecordField::new("NUM_POLY", Value::Scalar(ScalarValue::Int32(num_poly))),
+            RecordField::new("PHASE_DIR", Value::Array(dir.clone())),
+            RecordField::new("REFERENCE_DIR", Value::Array(dir)),
+            RecordField::new("SOURCE_ID", Value::Scalar(ScalarValue::Int32(0))),
+            RecordField::new("TIME", Value::Scalar(ScalarValue::Float64(time))),
+        ])
+    }
+
+    #[test]
+    fn direction_radians_rejects_malformed_empty_multid_and_variable_units() {
+        let schema = build_table_schema(schema::field::REQUIRED_COLUMNS).unwrap();
+        let mut table = Table::with_schema(schema);
+
+        for bad in [
+            Value::Scalar(ScalarValue::Int32(7)),
+            Value::Array(ArrayValue::from_string_vec(Vec::new())),
+            Value::Array(ArrayValue::String(
+                ArrayD::from_shape_vec(vec![1, 2], vec!["rad".into(), "rad".into()]).unwrap(),
+            )),
+            Value::Array(ArrayValue::from_string_vec(vec![
+                "rad".into(),
+                "rad".into(),
+                "rad".into(),
+            ])),
+            Value::Array(ArrayValue::from_string_vec(vec!["m".into()])),
+        ] {
+            let mut kw = RecordValue::default();
+            kw.upsert("QuantumUnits", bad);
+            table.set_column_keywords("PHASE_DIR", kw);
+            assert!(direction_radians(&table, "PHASE_DIR").is_err());
+        }
+
+        let mut var_kw = RecordValue::default();
+        var_kw.upsert(
+            "VariableUnits",
+            Value::Scalar(ScalarValue::String("UNITS_COL".into())),
+        );
+        table.set_column_keywords("PHASE_DIR", var_kw);
+        assert!(direction_radians(&table, "PHASE_DIR").is_err());
+    }
+
+    #[test]
+    fn polynomial_horner_shape_time_units_and_nonfinite_guards() {
+        // Horner avoids delta^k overflow producing 0.0 * inf = NaN when trailing term is 0.
+        let poly = FieldDirectionPolynomial {
+            origin: 100.0,
+            direction: MetadataDirection::new(MDirection::from_angles(
+                0.2,
+                0.1,
+                DirectionRef::J2000,
+            )),
+            terms: vec![[1e-162, 0.0], [0.0, 0.0]],
+        };
+        let evaluated = poly.at_seconds(1e160);
+        let (lon, lat) = evaluated.direction.as_angles();
+        assert!(lon.is_finite() && lat.is_finite());
+        assert!((lon - 0.21).abs() < 1e-12);
+
+        // signed_angles clamps slight pole overshoot instead of returning NaN.
+        let over_pole = MDirection::from_cosines([0.0, 0.0, 1.0 + 1e-15], DirectionRef::J2000);
+        let angles = signed_angles(&over_pole);
+        assert!(angles[0].is_finite() && angles[1].is_finite());
+
+        // Short polynomial shape and non-finite FIELD.TIME / epoch are rejected.
+        let schema = build_table_schema(schema::field::REQUIRED_COLUMNS).unwrap();
+        let mut table = Table::with_schema(schema);
+        let short_dir = ArrayValue::Float64(
+            ArrayD::from_shape_vec(vec![2, 2], vec![0.1, 0.01, 0.2, 0.0]).unwrap(),
+        );
+        table.add_row(make_field_row(2, short_dir, 100.0)).unwrap();
+        assert!(MsField::new(&table).phase_direction_polynomial(0).is_err());
+
+        // FIELD.TIME declared in days scales to seconds for polynomial evaluation.
+        let mut day_table =
+            Table::with_schema(build_table_schema(schema::field::REQUIRED_COLUMNS).unwrap());
+        let lin_dir = ArrayValue::Float64(
+            ArrayD::from_shape_vec(vec![2, 2], vec![0.1, 0.001, 0.2, 0.0]).unwrap(),
+        );
+        day_table.add_row(make_field_row(1, lin_dir, 1.0)).unwrap();
+        let mut time_kw = RecordValue::default();
+        time_kw.upsert(
+            "QuantumUnits",
+            Value::Array(ArrayValue::from_string_vec(vec!["d".into()])),
+        );
+        day_table.set_column_keywords("TIME", time_kw);
+        let dir = MsField::new(&day_table)
+            .metadata_direction_at_seconds(0, FieldDirectionColumn::Phase, 86_410.0)
+            .unwrap();
+        let (lon, _) = dir.direction.as_angles();
+        assert!((lon - 0.11).abs() < 1e-12);
+        assert!(
+            MsField::new(&day_table)
+                .metadata_direction_at_seconds(0, FieldDirectionColumn::Phase, f64::NAN)
+                .is_err()
+        );
+        assert!(ephemeris_mjd(f64::NAN, 0.0, EpochRef::UTC).is_err());
+    }
 }

@@ -35,7 +35,7 @@ impl<'a> MsPolarization<'a> {
 
     /// Correlation type codes (Stokes enum values), one per product.
     pub fn corr_type(&self, row: usize) -> MsResult<Vec<i32>> {
-        extract_i32_vec(get_array(self.table, row, "CORR_TYPE")?)
+        extract_i32_vec(get_array(self.table, row, "CORR_TYPE")?, "CORR_TYPE")
     }
 
     /// Correlation product receptor pairs, shape `[2, NUM_CORR]`.
@@ -109,11 +109,21 @@ impl SubTable for MsPolarizationMut<'_> {
     }
 }
 
-fn extract_i32_vec(arr: &ArrayValue) -> MsResult<Vec<i32>> {
+fn extract_i32_vec(arr: &ArrayValue, column: &str) -> MsResult<Vec<i32>> {
     match arr {
-        ArrayValue::Int32(a) => Ok(a.iter().copied().collect()),
+        ArrayValue::Int32(a) => {
+            if a.ndim() != 1 {
+                return Err(MsError::ColumnTypeMismatch {
+                    column: column.to_string(),
+                    table: "POLARIZATION".to_string(),
+                    expected: "1-D Int32 array".to_string(),
+                    found: format!("Int32 array with shape {:?}", a.shape()),
+                });
+            }
+            Ok(a.iter().copied().collect())
+        }
         other => Err(MsError::ColumnTypeMismatch {
-            column: "array".to_string(),
+            column: column.to_string(),
             table: "POLARIZATION".to_string(),
             expected: "Int32 array".to_string(),
             found: format!("{:?}", other.primitive_type()),
@@ -169,5 +179,28 @@ mod tests {
         assert_eq!(pol.num_corr(0).unwrap(), 4);
         assert_eq!(pol.corr_type(0).unwrap(), vec![9, 10, 11, 12]);
         assert!(!pol.flag_row(0).unwrap());
+    }
+
+    #[test]
+    fn corr_type_rejects_non_1d_array() {
+        use casa_core::PrimitiveType;
+        use casa_tables::{ColumnSchema, TableSchema};
+
+        let schema = TableSchema::new(vec![ColumnSchema::array_variable(
+            "CORR_TYPE",
+            PrimitiveType::Int32,
+            None,
+        )])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        let bad_2d =
+            ArrayValue::Int32(ArrayD::from_shape_vec(vec![2, 2], vec![9, 10, 11, 12]).unwrap());
+        let row = RecordValue::new(vec![RecordField::new("CORR_TYPE", Value::Array(bad_2d))]);
+        table.add_row(row).unwrap();
+        let pol = MsPolarization::new(&table);
+        assert!(matches!(
+            pol.corr_type(0),
+            Err(MsError::ColumnTypeMismatch { ref column, .. }) if column == "CORR_TYPE"
+        ));
     }
 }

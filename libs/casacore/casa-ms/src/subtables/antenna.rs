@@ -8,12 +8,13 @@
 
 use casa_core::{ArrayValue, ScalarValue, Value};
 use casa_tables::Table;
-use ndarray::ArrayD;
+use ndarray::{IxDyn, arr1};
 
 use crate::error::{MsError, MsResult};
 use crate::schema::SubtableId;
 use crate::subtables::{
-    SubTable, get_array, get_bool, get_f64, get_string, has_column, set_array, set_scalar,
+    SubTable, get_array, get_bool, get_f64, get_string, optional_array, optional_i32, set_array,
+    set_scalar,
 };
 
 /// Return CASA's observatory-relative longitude, latitude and radius offsets
@@ -24,7 +25,7 @@ pub fn antenna_observatory_offsets(antenna: [f64; 3], observatory: [f64; 3]) -> 
         let latitude = if radius == 0.0 {
             0.0
         } else {
-            (z / radius).asin()
+            (z / radius).clamp(-1.0, 1.0).asin()
         };
         (y.atan2(x), latitude, radius)
     };
@@ -77,12 +78,12 @@ impl<'a> MsAntenna<'a> {
 
     /// Antenna position as `[x, y, z]` in meters (ITRF).
     pub fn position(&self, row: usize) -> MsResult<[f64; 3]> {
-        extract_f64_3(get_array(self.table, row, "POSITION")?)
+        extract_f64_3(get_array(self.table, row, "POSITION")?, "POSITION")
     }
 
     /// Axes offset of mount to feed reference point, `[x, y, z]` in meters.
     pub fn offset(&self, row: usize) -> MsResult<[f64; 3]> {
-        extract_f64_3(get_array(self.table, row, "OFFSET")?)
+        extract_f64_3(get_array(self.table, row, "OFFSET")?, "OFFSET")
     }
 
     /// Physical diameter of the dish in meters.
@@ -97,10 +98,7 @@ impl<'a> MsAntenna<'a> {
 
     /// Mean Keplerian orbit elements (optional, 6 elements).
     pub fn mean_orbit(&self, row: usize) -> MsResult<Option<&ArrayValue>> {
-        if !has_column(self.table, "MEAN_ORBIT") {
-            return Ok(None);
-        }
-        Ok(Some(get_array(self.table, row, "MEAN_ORBIT")?))
+        optional_array(self.table, row, "MEAN_ORBIT")
     }
 
     /// Orbit ID (optional).
@@ -192,7 +190,7 @@ impl<'a> MsAntennaMut<'a> {
             self.table,
             row,
             "POSITION",
-            ArrayValue::Float64(ArrayD::from_shape_vec(vec![3], pos.to_vec()).unwrap()),
+            ArrayValue::Float64(arr1(&pos).into_dyn()),
         )
     }
 
@@ -202,7 +200,7 @@ impl<'a> MsAntennaMut<'a> {
             self.table,
             row,
             "OFFSET",
-            ArrayValue::Float64(ArrayD::from_shape_vec(vec![3], offset.to_vec()).unwrap()),
+            ArrayValue::Float64(arr1(&offset).into_dyn()),
         )
     }
 
@@ -235,10 +233,8 @@ impl<'a> MsAntennaMut<'a> {
     ) -> MsResult<usize> {
         use casa_core::{RecordField, RecordValue};
 
-        let pos_arr =
-            ArrayValue::Float64(ArrayD::from_shape_vec(vec![3], position.to_vec()).unwrap());
-        let off_arr =
-            ArrayValue::Float64(ArrayD::from_shape_vec(vec![3], offset.to_vec()).unwrap());
+        let pos_arr = ArrayValue::Float64(arr1(&position).into_dyn());
+        let off_arr = ArrayValue::Float64(arr1(&offset).into_dyn());
 
         let row = RecordValue::new(vec![
             RecordField::new(
@@ -280,39 +276,26 @@ impl SubTable for MsAntennaMut<'_> {
 
 // ---- helpers ----
 
-fn extract_f64_3(arr: &ArrayValue) -> MsResult<[f64; 3]> {
+fn extract_f64_3(arr: &ArrayValue, column: &str) -> MsResult<[f64; 3]> {
     match arr {
         ArrayValue::Float64(a) => {
-            let slice = a.as_slice().ok_or_else(|| MsError::ColumnTypeMismatch {
-                column: "array".to_string(),
-                table: "ANTENNA".to_string(),
-                expected: "contiguous f64[3]".to_string(),
-                found: "non-contiguous array".to_string(),
-            })?;
-            if slice.len() != 3 {
+            if a.shape() != [3] {
                 return Err(MsError::ColumnTypeMismatch {
-                    column: "array".to_string(),
+                    column: column.to_string(),
                     table: "ANTENNA".to_string(),
-                    expected: "f64[3]".to_string(),
-                    found: format!("f64[{}]", slice.len()),
+                    expected: "Float64 array with shape [3]".to_string(),
+                    found: format!("Float64 array with shape {:?}", a.shape()),
                 });
             }
-            Ok([slice[0], slice[1], slice[2]])
+            Ok([a[IxDyn(&[0])], a[IxDyn(&[1])], a[IxDyn(&[2])]])
         }
         other => Err(MsError::ColumnTypeMismatch {
-            column: "array".to_string(),
+            column: column.to_string(),
             table: "ANTENNA".to_string(),
             expected: "Float64 array".to_string(),
             found: format!("{:?}", other.primitive_type()),
         }),
     }
-}
-
-fn optional_i32(table: &Table, row: usize, col: &str) -> MsResult<Option<i32>> {
-    if !has_column(table, col) {
-        return Ok(None);
-    }
-    Ok(Some(super::get_i32(table, row, col)?))
 }
 
 #[cfg(test)]
@@ -378,5 +361,88 @@ mod tests {
         ant.put_dish_diameter(0, 42.0).unwrap();
         assert_eq!(ant.as_ref().name(0).unwrap(), "NEW");
         assert_eq!(ant.as_ref().dish_diameter(0).unwrap(), 42.0);
+    }
+
+    #[test]
+    fn position_and_offset_validate_shape_and_accept_strided_1d() {
+        use casa_core::{PrimitiveType, RecordField, RecordValue};
+        use casa_tables::{ColumnSchema, TableSchema};
+        use ndarray::{ArrayD, s};
+
+        let schema = TableSchema::new(vec![
+            ColumnSchema::array_variable("POSITION", PrimitiveType::Float64, None),
+            ColumnSchema::array_variable("OFFSET", PrimitiveType::Float64, None),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        let bad_2d =
+            ArrayValue::Float64(ArrayD::from_shape_vec(vec![1, 3], vec![1.0, 2.0, 3.0]).unwrap());
+        let bad_col =
+            ArrayValue::Float64(ArrayD::from_shape_vec(vec![3, 1], vec![4.0, 5.0, 6.0]).unwrap());
+        table
+            .add_row(RecordValue::new(vec![
+                RecordField::new("OFFSET", Value::Array(bad_col)),
+                RecordField::new("POSITION", Value::Array(bad_2d)),
+            ]))
+            .unwrap();
+
+        let ant = MsAntenna::new(&table);
+        assert!(matches!(
+            ant.position(0),
+            Err(MsError::ColumnTypeMismatch { ref column, .. }) if column == "POSITION"
+        ));
+        assert!(matches!(
+            ant.offset(0),
+            Err(MsError::ColumnTypeMismatch { ref column, .. }) if column == "OFFSET"
+        ));
+
+        let non_contig = ArrayD::from_shape_vec(vec![6], vec![10.0, 99.0, 20.0, 88.0, 30.0, 77.0])
+            .unwrap()
+            .slice_move(s![..;2])
+            .into_dyn();
+        assert!(non_contig.as_slice().is_none());
+        set_array(&mut table, 0, "POSITION", ArrayValue::Float64(non_contig)).unwrap();
+        assert_eq!(
+            MsAntenna::new(&table).position(0).unwrap(),
+            [10.0, 20.0, 30.0]
+        );
+    }
+
+    #[test]
+    fn optional_columns_reject_oob_rows_and_observatory_offsets_clamp_poles() {
+        let mut table = make_antenna_table();
+        let mut ant = MsAntennaMut::new(&mut table);
+        ant.add_antenna("A", "S", "T", "M", [0.0; 3], [0.0; 3], 10.0)
+            .unwrap();
+        let r = ant.as_ref();
+        assert!(matches!(
+            r.orbit_id(1),
+            Err(MsError::InvalidIndex {
+                index: 1,
+                max: 1,
+                ..
+            })
+        ));
+        assert!(matches!(
+            r.phased_array_id(1),
+            Err(MsError::InvalidIndex {
+                index: 1,
+                max: 1,
+                ..
+            })
+        ));
+        assert!(matches!(
+            r.mean_orbit(1),
+            Err(MsError::InvalidIndex {
+                index: 1,
+                max: 1,
+                ..
+            })
+        ));
+
+        let pole = [0.0, 0.0, 6_356_752.314_2];
+        let offsets = antenna_observatory_offsets(pole, pole);
+        assert!(offsets.iter().all(|v| v.is_finite()));
+        assert_eq!(offsets, [0.0, 0.0, 0.0]);
     }
 }
